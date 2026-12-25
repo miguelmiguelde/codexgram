@@ -33,7 +33,10 @@ export default function PostDetail() {
     id: string;
     section?: string;
   }>();
-  if (source === "profile") return <ProfilePager selectedId={id} />;
+  const { tiles } = useFeedSession().account;
+  // A stale profile link must not fall back to a different tile.
+  if (source === "profile" && tiles.some((tile) => tile.id === id))
+    return <ProfilePager selectedId={id} />;
   return <PostPage id={id} section={section} />;
 }
 
@@ -42,10 +45,7 @@ function ProfilePager({ selectedId }: { selectedId: string }) {
   const { width } = useWindowDimensions();
   const focused = useIsFocused();
   const [index, setIndex] = useState(() =>
-    Math.max(
-      0,
-      tiles.findIndex((tile) => tile.id === selectedId),
-    ),
+    tiles.findIndex((tile) => tile.id === selectedId),
   );
 
   return (
@@ -89,10 +89,11 @@ function PostPage({
 }) {
   const { posts, viewer } = useFeedSession();
   const local = posts.find((item) => item.id === id);
-  const post = tile
-    ? { ...tile, author: viewer }
-    : (previews.find((item) => item.id === id) ??
-      (local && { ...local, author: viewer }));
+  const own = tile ?? local;
+  // Sample posts keep their author on every screen, including the profile pager.
+  const post =
+    previews.find((item) => item.id === id) ??
+    (own && { ...own, author: viewer });
   const [menu, setMenu] = useState<{ row: Comment; y: number }>();
   const [profile, setProfile] = useState<Profile | null>(null);
   const { rows, count, add, edit, remove } = useComments(id);
