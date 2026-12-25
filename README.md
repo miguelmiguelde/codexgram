@@ -7,16 +7,24 @@ This is an [Expo](https://expo.dev) project created with [`create-expo-app`](htt
 1. Install dependencies
 
    ```bash
-   npm install
+   npx @expo/agent-cli install
    ```
 
-2. Start the app
+2. Set `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` in the ignored `.env.local` file using the Codexgram development instance. The mobile app only needs the publishable key. Never expose a secret key through an `EXPO_PUBLIC_` variable.
+
+3. Start the app on the iOS simulator or replace `--ios` with `--android` for an emulator.
 
    ```bash
-   npx expo start
+   npx @expo/agent-cli dev --ios --port 8082
    ```
 
-In the output, you'll find options to open the app in a
+## Clerk sign-in
+
+The Google and Apple buttons use Clerk browser SSO. The development instance needs the Native API and both social connections enabled. The registered callbacks are `codexgram://sso-callback` for installed builds and `exp://127.0.0.1:8082/--/sso-callback` or the same URL on port 8081 for local Expo Go. When using another host or port, register its exact callback in the development instance before testing. Keep Expo Go callbacks out of production.
+
+To check a session, sign in, close and reopen the app, and confirm the account screen returns. Sign out and open `/account` again. The sign-in screen should appear.
+
+## Expo resources
 
 - [development build](https://docs.expo.dev/develop/development-builds/introduction/)
 - [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
