@@ -1,10 +1,8 @@
 import { Image } from "expo-image";
-import * as ImagePicker from "expo-image-picker";
 import { router } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { useState } from "react";
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,7 +14,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { EditProfile } from "@/account/EditProfile";
 import { useFeedSession } from "@/feed/FeedSession";
 import { gallery, sampleBio } from "@/account/gallery";
-import { FeedSheet } from "@/feed/FeedSheet";
 
 const ink = "#101017";
 const muted = "#55596b";
@@ -25,21 +22,9 @@ export default function AccountScreen() {
   const { width } = useWindowDimensions();
   const { top } = useSafeAreaInsets();
   const s = Math.min(width, 600) / 426;
-  const { profile, setProfile, tiles, setTiles } = useFeedSession().account;
+  const { account, followingCount, createPost } = useFeedSession();
+  const { profile, setProfile, tiles } = account;
   const [editing, setEditing] = useState(false);
-  const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset>();
-
-  async function createPost() {
-    try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images"],
-        quality: 0.9,
-      });
-      if (!result.canceled) setPhoto(result.assets[0]);
-    } catch {
-      Alert.alert("Couldn’t open your photos", "Please try again.");
-    }
-  }
 
   return (
     <View style={styles.page}>
@@ -87,7 +72,7 @@ export default function AccountScreen() {
             accessibilityRole="button"
             accessibilityLabel="Create post"
             style={styles.button}
-            onPress={createPost}
+            onPress={() => createPost()}
           >
             <Image
               source={require("../../../assets/images/home/create.png")}
@@ -120,7 +105,7 @@ export default function AccountScreen() {
               {[
                 ["Posts", String(48 + tiles.length - gallery.length)],
                 ["Followers", "1,248"],
-                ["Following", "389"],
+                ["Following", String(followingCount)],
               ].map(([label, count]) => (
                 <View
                   key={label}
@@ -238,23 +223,6 @@ export default function AccountScreen() {
           onSave={(value) => {
             setProfile(value);
             setEditing(false);
-          }}
-        />
-      )}
-      {photo && (
-        <FeedSheet
-          sheet={{ type: "create", photo }}
-          onClose={() => setPhoto(undefined)}
-          onSubmit={(caption) => {
-            const tile = {
-              id: "profile-" + Date.now(),
-              photo: photo.uri,
-              ratio: photo.width / photo.height || 1,
-              likes: 0,
-              caption,
-            };
-            setTiles((current) => [tile, ...current]);
-            setPhoto(undefined);
           }}
         />
       )}

@@ -74,7 +74,7 @@ export function EditProfile({ profile, onSave, onClose }: Props) {
   const taken = searchPeople(user?.publicMetadata.following, username).some(
     (person) =>
       person.username.toLowerCase() === username.toLowerCase() &&
-      person.id !== "maya",
+      person.username.toLowerCase() !== profile.username.toLowerCase(),
   );
   const error = !username
     ? "Enter a username."
@@ -320,7 +320,7 @@ export function EditProfile({ profile, onSave, onClose }: Props) {
                       color: error ? red : green,
                     }}
                   >
-                    {error || "Username available"}
+                    {error || "Available in this preview"}
                   </Text>
                 )}
               </View>
@@ -341,7 +341,7 @@ export function EditProfile({ profile, onSave, onClose }: Props) {
             <Text
               style={{ fontSize: 20 * s, fontWeight: "700", color: "white" }}
             >
-              Save Changes
+              Save for this session
             </Text>
           </Pressable>
         </ScrollView>

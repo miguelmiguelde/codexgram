@@ -28,7 +28,12 @@ export default function Home() {
 
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
-  const { profiles: following, posts, setPosts, createPost } = useFeedSession();
+  const {
+    profiles: following,
+    homePosts: posts,
+    hidePost,
+    createPost,
+  } = useFeedSession();
   const list = useRef<FlatList<Post>>(null);
   return (
     <SafeAreaView edges={{ bottom: true }} style={styles.page}>
@@ -105,10 +110,7 @@ export default function Home() {
                   { text: "Cancel", style: "cancel" },
                   {
                     text: "Hide post",
-                    onPress: () =>
-                      setPosts((current) =>
-                        current.filter((p) => p.id !== item.id),
-                      ),
+                    onPress: () => hidePost(item.id),
                   },
                 ],
               )

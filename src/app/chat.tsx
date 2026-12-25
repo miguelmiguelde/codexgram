@@ -1,6 +1,7 @@
 import { maya, useConversation, type Message } from "@/chat/Conversation";
 import { Avatar } from "@/feed/ProfileRow";
-import { Image } from "expo-image";
+import { useFeedSession } from "@/feed/FeedSession";
+import type { Profile } from "@/feed/profiles";
 import { router } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { useRef, useState } from "react";
@@ -19,7 +20,15 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 const indigo = "#5652ff";
 
-function Bubble({ message, scale: s }: { message: Message; scale: number }) {
+function Bubble({
+  message,
+  scale: s,
+  viewer,
+}: {
+  message: Message;
+  scale: number;
+  viewer: Profile;
+}) {
   const { outgoing, text, time } = message;
   const size = 44 * s;
   return (
@@ -35,14 +44,7 @@ function Bubble({ message, scale: s }: { message: Message; scale: number }) {
           { flexDirection: outgoing ? "row-reverse" : "row", gap: 7 * s },
         ]}
       >
-        <Image
-          source={
-            outgoing
-              ? require("../../assets/images/home/alex.png")
-              : maya.avatar
-          }
-          style={{ width: size, height: size, borderRadius: size / 2 }}
-        />
+        <Avatar profile={outgoing ? viewer : maya} size={size} />
         <View
           style={{
             maxWidth: outgoing ? "66%" : "72%",
@@ -79,6 +81,7 @@ function Bubble({ message, scale: s }: { message: Message; scale: number }) {
 }
 
 export default function Chat() {
+  const { viewer } = useFeedSession();
   const { messages, send } = useConversation();
   const { width } = useWindowDimensions();
   const s = Math.max(0.87, Math.min(width / 426, 1.12));
@@ -140,7 +143,9 @@ export default function Chat() {
           inverted
           data={messages}
           keyExtractor={(item) => item.id}
-          renderItem={({ item }) => <Bubble message={item} scale={s} />}
+          renderItem={({ item }) => (
+            <Bubble viewer={viewer} message={item} scale={s} />
+          )}
           ListFooterComponent={
             <Text
               style={[
@@ -148,13 +153,13 @@ export default function Chat() {
                 { fontSize: 19 * s, paddingVertical: 17 * s },
               ]}
             >
-              Today
+              Today · Local preview
             </Text>
           }
           contentContainerStyle={{
             paddingHorizontal: 13 * s,
             flexGrow: 1,
-            justifyContent: "flex-end",
+            justifyContent: "flex-start",
           }}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"

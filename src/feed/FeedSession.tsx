@@ -1,4 +1,7 @@
-import { useGallery } from "@/account/gallery";
+import { gallery, sampleBio, type Tile } from "@/account/gallery";
+import type { Details } from "@/account/EditProfile";
+import { previews, type Preview } from "@/explore/discovery";
+import { viewerId } from "./Comments";
 import { Alert } from "react-native";
 
 import * as ImagePicker from "expo-image-picker";
@@ -34,12 +37,51 @@ function useFeedState() {
 
   // Keep the sample row when there is no server list, prioritizing new follows.
   const base = metadata === undefined ? followedProfiles(undefined) : existing;
+  const newFollows = added.filter((p) => !isFollowing(p));
   const profiles = [
-    ...added.filter((p) => !isFollowing(p)),
+    ...newFollows,
     ...base.filter((p) => isFollowing(p) || !isAdded(p)),
   ];
-  const account = useGallery();
-  const [posts, setPosts] = useState(samplePosts);
+  const [editedProfile, setProfile] = useState<Details>();
+  // Split accents from their letters so "José" becomes "Jose" instead of "Jos".
+  const username =
+    user?.username ||
+    user?.firstName?.normalize("NFD").replace(/[^\w.]+/g, "") ||
+    (user ? "You" : "maya.chen");
+  const profile = editedProfile ?? {
+    name: user ? user.fullName || username : "Maya Chen",
+    username,
+    avatar: user?.imageUrl || undefined,
+    bio: sampleBio,
+  };
+  const [published, setPublished] = useState<Tile[]>([]);
+  const tiles = [...published, ...gallery];
+  const viewer = {
+    id: viewerId,
+    username: profile.username,
+    displayName: profile.name,
+    avatar: profile.avatar ?? require("../../assets/images/account/avatar.png"),
+    bio: profile.bio,
+    posts: tiles,
+  };
+  const localPosts: Post[] = published.map((post) => ({
+    ...post,
+    author: viewer.username,
+    avatar: viewer.avatar,
+    time: "Just now",
+    liked: false,
+  }));
+  const explorePosts: Preview[] = [
+    ...published.map((post) => ({ ...post, author: viewer, topics: [] })),
+    ...previews,
+  ];
+  // Hiding affects only Home. Details and the viewer still resolve the original ID.
+  const [hidden, setHidden] = useState<Set<string>>(new Set());
+  const posts = [...localPosts, ...samplePosts];
+  const homePosts = posts.filter((post) => !hidden.has(post.id));
+  function hidePost(id: string) {
+    setHidden((current) => new Set(current).add(id));
+  }
   const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset>();
   const afterShare = useRef<(() => void) | undefined>(undefined);
   async function createPost(done?: () => void) {
@@ -57,33 +99,32 @@ function useFeedState() {
 
   function share(text: string) {
     if (!photo) return;
-    const author = user?.username || user?.firstName || "You";
     const { uri, width, height } = photo;
-    const post: Post = {
+    const post: Tile = {
       id: String(Date.now()),
-      author,
-      avatar: user?.imageUrl || require("../../assets/images/home/profile.png"),
-      time: "Just now",
       photo: uri,
       ratio: width / height || 1,
       caption: text,
       likes: 0,
-      liked: false,
     };
-    setPosts((current) => [post, ...current]);
-
+    setPublished((current) => [post, ...current]);
     setPhoto(undefined);
     afterShare.current?.();
     afterShare.current = undefined;
   }
   return {
-    account,
+    account: { profile, setProfile, tiles },
+    viewer,
+    followingCount:
+      (metadata === undefined ? 389 : existing.length) + newFollows.length,
     profiles,
     isAdded,
     isFollowing,
     toggle,
     posts,
-    setPosts,
+    homePosts,
+    explorePosts,
+    hidePost,
     createPost,
     photo,
     share,

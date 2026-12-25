@@ -1,14 +1,8 @@
 import { Image } from "expo-image";
 import { SymbolView } from "expo-symbols";
-import { useEffect, useRef } from "react";
-import {
-  BackHandler,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-  useWindowDimensions,
-} from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { BackHandler, Pressable, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Avatar } from "./ProfileRow";
 import type { Profile } from "./profiles";
 import { type Comment, viewerId, commenters } from "./Comments";
@@ -93,7 +87,16 @@ type MenuProps = {
 };
 
 export function CommentMenu({ y, row, dismiss, onEdit, onDelete }: MenuProps) {
-  const { height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const [height, setHeight] = useState(0);
+  const [menuHeight, setMenuHeight] = useState(0);
+  const bottom = height - insets.bottom - 8;
+  const preferred =
+    y + 16 + menuHeight <= bottom ? y + 16 : y - 16 - menuHeight;
+  const top = Math.max(
+    insets.top + 8,
+    Math.min(preferred, bottom - menuHeight),
+  );
   const kind = row.parentId ? "reply" : "comment";
   useEffect(() => {
     const subscription = BackHandler.addEventListener(
@@ -106,13 +109,20 @@ export function CommentMenu({ y, row, dismiss, onEdit, onDelete }: MenuProps) {
     return () => subscription.remove();
   }, [dismiss]);
   return (
-    <View style={StyleSheet.absoluteFill} accessibilityViewIsModal>
+    <View
+      style={StyleSheet.absoluteFill}
+      accessibilityViewIsModal
+      onLayout={({ nativeEvent }) => setHeight(nativeEvent.layout.height)}
+    >
       <Pressable
         accessibilityLabel="Dismiss menu"
         style={StyleSheet.absoluteFill}
         onPress={dismiss}
       />
-      <View style={[styles.menu, { top: y > height - 170 ? y - 116 : y + 16 }]}>
+      <View
+        onLayout={({ nativeEvent }) => setMenuHeight(nativeEvent.layout.height)}
+        style={[styles.menu, { top, opacity: height && menuHeight ? 1 : 0 }]}
+      >
         <Pressable
           accessibilityRole="button"
           testID="edit-comment"

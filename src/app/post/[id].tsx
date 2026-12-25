@@ -3,14 +3,13 @@ import { PostPhoto } from "@/feed/PostPhoto";
 import { previews } from "@/explore/discovery";
 import { CommentComposer, type ComposerHandle } from "@/feed/CommentComposer";
 import { CommentMenu, CommentRow } from "@/feed/CommentRow";
-import { type Comment, useComments, viewerId } from "@/feed/Comments";
+import { type Comment, useComments } from "@/feed/Comments";
 import { useFeedSession } from "@/feed/FeedSession";
 import { LikeButton } from "@/feed/LikeButton";
 import { usePostLike } from "@/feed/Likes";
 import { Avatar } from "@/feed/ProfileRow";
 import { ProfileSheet } from "@/feed/ProfileSheet";
 import type { Profile } from "@/feed/profiles";
-import { useUser } from "@clerk/expo";
 import { Image } from "expo-image";
 import { router, useIsFocused, useLocalSearchParams } from "expo-router";
 import { SymbolView } from "expo-symbols";
@@ -88,28 +87,10 @@ function PostPage({
   section?: string;
   tile?: Tile;
 }) {
-  const { user } = useUser();
-  const viewer = {
-    id: viewerId,
-    username: user?.username || user?.firstName || "You",
-    avatar:
-      user?.imageUrl || require("../../../assets/images/home/profile.png"),
-  };
-  const { posts, account } = useFeedSession();
+  const { posts, viewer } = useFeedSession();
   const local = posts.find((item) => item.id === id);
   const post = tile
-    ? {
-        ...tile,
-        author: {
-          id: "account",
-          username: account.profile.username,
-          displayName: account.profile.name,
-          bio: account.profile.bio,
-          avatar:
-            account.profile.avatar ??
-            require("../../../assets/images/account/avatar.png"),
-        },
-      }
+    ? { ...tile, author: viewer }
     : (previews.find((item) => item.id === id) ??
       (local && { ...local, author: viewer }));
   const [menu, setMenu] = useState<{ row: Comment; y: number }>();

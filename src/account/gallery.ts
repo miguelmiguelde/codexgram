@@ -1,5 +1,3 @@
-import { useState } from "react";
-import type { Details } from "./EditProfile";
 import type { Likeable } from "@/feed/Likes";
 import { samplePosts } from "@/feed/posts";
 
@@ -12,16 +10,6 @@ export type Tile = Likeable & {
 
 export const sampleBio =
   "Traveler, photographer, and coffee lover. ☕ Sharing life’s moments.";
-
-export function useGallery() {
-  const [profile, setProfile] = useState<Details>({
-    name: "Maya Chen",
-    username: "maya.chen",
-    bio: sampleBio,
-  });
-  const [tiles, setTiles] = useState(gallery);
-  return { profile, setProfile, tiles, setTiles };
-}
 
 const mountains = samplePosts.find((post) => post.id === "mountains")!;
 

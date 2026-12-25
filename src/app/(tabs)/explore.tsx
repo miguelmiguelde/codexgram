@@ -17,17 +17,12 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Author } from "@/explore/Author";
-import {
-  previews,
-  searchPeople,
-  topics,
-  type Topic,
-} from "@/explore/discovery";
+import { searchPeople, topics, type Topic } from "@/explore/discovery";
 import { ProfileSheet } from "@/feed/ProfileSheet";
 import type { Profile } from "@/feed/profiles";
 
 export default function Explore() {
-  const { createPost } = useFeedSession();
+  const { createPost, explorePosts: previews } = useFeedSession();
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [topic, setTopic] = useState<Topic>("All");
   const { user } = useUser();
@@ -78,7 +73,7 @@ export default function Explore() {
               accessibilityLabel="Create post"
               accessibilityRole="button"
               style={[styles.action, { backgroundColor: "#eeedff" }]}
-              onPress={() => createPost()}
+              onPress={() => createPost(() => setTopic("All"))}
             >
               <SymbolView
                 name={{ ios: "plus", android: "add", web: "add" }}

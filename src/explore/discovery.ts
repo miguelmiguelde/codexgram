@@ -139,7 +139,15 @@ export function searchPeople(following: unknown, query: string) {
   );
   if (following !== undefined) {
     for (const profile of followedProfiles(following)) {
-      people.set(profile.username.toLowerCase(), profile);
+      const key = profile.username.toLowerCase();
+      const author = people.get(key);
+      people.set(key, {
+        ...profile,
+        avatar: profile.avatar ?? author?.avatar,
+        displayName: profile.displayName ?? author?.displayName,
+        bio: profile.bio ?? author?.bio,
+        posts: author?.posts,
+      });
     }
   }
   const term = query.trim().replace(/^@/, "").toLowerCase();
