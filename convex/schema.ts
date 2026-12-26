@@ -68,4 +68,28 @@ export default defineSchema({
   })
     .index("by_post", ["postId"])
     .index("by_parent", ["parentId"]),
+
+  // Shared by exactly two members, each with their own row below.
+  conversations: defineTable({}),
+
+  conversationMembers: defineTable({
+    conversationId: v.id("conversations"),
+    profileId: v.id("profiles"),
+    otherId: v.id("profiles"),
+    lastMessageId: v.id("messages"),
+    lastMessageAt: v.number(),
+    // Private to this member.
+    unread: v.number(),
+  })
+    .index("by_pair", ["profileId", "otherId"])
+    .index("by_recent", ["profileId", "lastMessageAt"]),
+
+  messages: defineTable({
+    conversationId: v.id("conversations"),
+    senderId: v.id("profiles"),
+    text: v.string(),
+    clientId: v.string(),
+  })
+    .index("by_conversation", ["conversationId"])
+    .index("by_sender_and_client", ["senderId", "clientId"]),
 });

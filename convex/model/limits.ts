@@ -8,12 +8,13 @@ const limiter = new RateLimiter(components.rateLimiter, {
   like: { kind: "token bucket", rate: 60, period: MINUTE },
   follow: { kind: "token bucket", rate: 30, period: MINUTE },
   comment: { kind: "token bucket", rate: 20, period: MINUTE },
+  message: { kind: "token bucket", rate: 60, period: MINUTE },
   upload: { kind: "token bucket", rate: 30, period: HOUR },
 });
 
 export async function limit(
   ctx: MutationCtx,
-  name: "like" | "follow" | "comment" | "upload",
+  name: "like" | "follow" | "comment" | "message" | "upload",
   profileId: Id<"profiles">,
 ) {
   const { ok } = await limiter.limit(ctx, name, { key: profileId });

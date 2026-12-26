@@ -12,11 +12,14 @@ import type * as comments from "../comments.js";
 import type * as follows from "../follows.js";
 import type * as likes from "../likes.js";
 import type * as media from "../media.js";
+import type * as messages from "../messages.js";
 import type * as model_cloudinary from "../model/cloudinary.js";
+import type * as model_follows from "../model/follows.js";
 import type * as model_limits from "../model/limits.js";
 import type * as model_viewer from "../model/viewer.js";
 import type * as model_views from "../model/views.js";
 import type * as posts from "../posts.js";
+import type * as presence from "../presence.js";
 import type * as profiles from "../profiles.js";
 
 import type {
@@ -30,11 +33,14 @@ declare const fullApi: ApiFromModules<{
   follows: typeof follows;
   likes: typeof likes;
   media: typeof media;
+  messages: typeof messages;
   "model/cloudinary": typeof model_cloudinary;
+  "model/follows": typeof model_follows;
   "model/limits": typeof model_limits;
   "model/viewer": typeof model_viewer;
   "model/views": typeof model_views;
   posts: typeof posts;
+  presence: typeof presence;
   profiles: typeof profiles;
 }>;
 
@@ -66,4 +72,5 @@ export declare const internal: FilterApi<
 
 export declare const components: {
   rateLimiter: import("@convex-dev/rate-limiter/_generated/component.js").ComponentApi<"rateLimiter">;
+  presence: import("@convex-dev/presence/_generated/component.js").ComponentApi<"presence">;
 };

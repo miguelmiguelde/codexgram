@@ -1,5 +1,6 @@
 import { EditProfileButton } from "@/account/EditProfileButton";
 import { ProfileView, useProfileScale } from "@/account/ProfileView";
+import { openChat } from "@/chat/open-chat";
 import { FollowButton } from "@/feed/Follows";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { router, useLocalSearchParams } from "expo-router";
@@ -54,7 +55,7 @@ export default function ProfileScreen() {
       <SafeAreaView style={styles.page}>
         <StatusBar style="dark" />
         {back}
-        <View style={styles.message}>
+        <View style={styles.status}>
           {profile === undefined ? (
             <ActivityIndicator color="#4935ff" />
           ) : (
@@ -77,11 +78,30 @@ export default function ProfileScreen() {
           profile.own ? (
             <EditProfileButton />
           ) : (
-            <FollowButton
-              large
-              profile={profile}
-              style={{ marginHorizontal: 11 * s, marginTop: 16 * s }}
-            />
+            <View
+              style={{
+                flexDirection: "row",
+                gap: 8 * s,
+                marginHorizontal: 11 * s,
+                marginTop: 16 * s,
+              }}
+            >
+              <FollowButton large profile={profile} style={{ flex: 1 }} />
+              {profile.canMessage && (
+                <Pressable
+                  testID="profile-message"
+                  accessibilityRole="button"
+                  accessibilityLabel={`Message ${profile.username}`}
+                  onPress={() => openChat(profile)}
+                  style={({ pressed }) => [
+                    styles.message,
+                    pressed && { opacity: 0.7 },
+                  ]}
+                >
+                  <Text style={styles.messageLabel}>Message</Text>
+                </Pressable>
+              )}
+            </View>
           )
         }
         onOpenPost={(postId) =>
@@ -100,6 +120,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  message: { flex: 1, alignItems: "center", justifyContent: "center" },
+  status: { flex: 1, alignItems: "center", justifyContent: "center" },
+  message: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 14,
+    backgroundColor: "#5954ff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  messageLabel: { color: "white", fontWeight: "700", fontSize: 16 },
   text: { fontSize: 16, color: "#606475" },
 });
