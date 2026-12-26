@@ -1,4 +1,4 @@
-import { useUser } from "@clerk/expo";
+import { useQuery } from "convex/react";
 import { useState } from "react";
 import {
   Pressable,
@@ -8,21 +8,11 @@ import {
   Text,
   View,
 } from "react-native";
-import { useFeedSession } from "@/feed/FeedSession";
+import { FollowButton, useFollows } from "@/feed/Follows";
 import { Avatar } from "@/feed/ProfileRow";
 import type { Profile } from "@/feed/profiles";
-import { authors } from "./discovery";
+import { api } from "../../convex/_generated/api";
 
-const interests: Record<string, string> = {
-  alex: "Travel & Nature",
-  maya: "Lifestyle",
-  jordan: "Photography",
-  sofia: "Food & Coffee",
-  casey: "Outdoor Life",
-  nico: "Architecture",
-  liv: "Cafés",
-  kai: "City Life",
-};
 export function Suggestions({
   onSelect,
 }: {
@@ -31,13 +21,9 @@ export function Suggestions({
   const [expanded, setExpanded] = useState(false);
   const { width } = useWindowDimensions();
   const size = Math.min(88, Math.max(64, (width - 48) / 5));
-  const { user } = useUser();
-  const { isAdded, isFollowing, toggle } = useFeedSession();
-  const people = authors.filter(
-    (p) =>
-      p.id !== user?.id &&
-      p.username.toLowerCase() !== user?.username?.toLowerCase() &&
-      !isFollowing(p),
+  const { changed } = useFollows();
+  const people = (useQuery(api.profiles.suggestions) ?? []).filter(
+    (person) => !person.following || changed.has(person.id),
   );
   if (!people.length) return null;
   return (
@@ -83,8 +69,6 @@ export function Suggestions({
         ]}
       >
         {(expanded ? people : people.slice(0, 5)).map((p) => {
-          const active = isAdded(p);
-          const action = active ? "Unfollow" : "Follow";
           return (
             <View key={p.id} style={[styles.item, { width: size }]}>
               <Pressable
@@ -112,26 +96,10 @@ export function Suggestions({
                   adjustsFontSizeToFit
                   style={{ fontSize: 10, color: "#686a7c" }}
                 >
-                  {interests[p.id]}
+                  {p.displayName}
                 </Text>
               </Pressable>
-              <Pressable
-                testID={`follow-${p.id}`}
-                accessibilityRole="button"
-                accessibilityLabel={`${action} ${p.username}`}
-                accessibilityState={{ selected: active }}
-                hitSlop={{ top: 3, bottom: 8 }}
-                onPress={() => toggle(p)}
-                style={({ pressed }) => [
-                  styles.button,
-                  active && styles.active,
-                  pressed && { opacity: 0.7 },
-                ]}
-              >
-                <Text style={[styles.label, active && { color: "#5149ee" }]}>
-                  {active ? "Following" : "Follow"}
-                </Text>
-              </Pressable>
+              <FollowButton profile={p} style={{ width: "94%" }} />
             </View>
           );
         })}
@@ -151,14 +119,4 @@ const styles = StyleSheet.create({
   item: { alignItems: "center", gap: 4 },
   profile: { alignItems: "center", gap: 2, width: "100%" },
   username: { fontSize: 11, fontWeight: "600", color: "#15141e" },
-  button: {
-    borderRadius: 15,
-    backgroundColor: "#5954ff",
-    width: "94%",
-    minHeight: 24,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  active: { backgroundColor: "#eeedff" },
-  label: { color: "white", fontWeight: "700", fontSize: 11 },
 });

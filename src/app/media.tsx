@@ -1,11 +1,17 @@
-import { previews } from "@/explore/discovery";
-import { useFeedSession } from "@/feed/FeedSession";
+import { useQuery } from "convex/react";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SymbolView } from "expo-symbols";
 import { useState } from "react";
-import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import {
   GestureDetector,
   GestureHandlerRootView,
@@ -19,20 +25,23 @@ import Animated, {
   useSharedValue,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { api } from "../../convex/_generated/api";
 
 export default function MediaViewer() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { posts, account } = useFeedSession();
-  const post =
-    posts.find((item) => item.id === id) ??
-    previews.find((item) => item.id === id) ??
-    account.tiles.find((item) => item.id === id);
+  const post = useQuery(api.posts.get, { id });
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
 
   return (
     <GestureHandlerRootView style={styles.page}>
       <StatusBar style="light" />
+      {post === undefined && (
+        <ActivityIndicator color="white" style={{ flex: 1 }} />
+      )}
+      {post === null && (
+        <Text style={styles.missing}>This photo is unavailable.</Text>
+      )}
       {post && (
         <Photo
           key={`${id}-${width}-${height}`}
@@ -68,7 +77,7 @@ export default function MediaViewer() {
 }
 
 type PhotoProps = {
-  source: number | string;
+  source: string;
   label: string;
   ratio: number;
   width: number;
@@ -157,6 +166,7 @@ function Photo({ source, label, ratio, width, height }: PhotoProps) {
 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: "black", overflow: "hidden" },
+  missing: { color: "white", fontSize: 16, margin: "auto" },
   close: {
     position: "absolute",
     width: 44,

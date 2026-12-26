@@ -1,0 +1,100 @@
+import { v, type Infer } from "convex/values";
+import type { Doc, Id } from "../_generated/dataModel";
+import type { QueryCtx } from "../_generated/server";
+import { deliveryUrl } from "./cloudinary";
+
+export const profileView = v.object({
+  id: v.id("profiles"),
+  username: v.string(),
+  displayName: v.string(),
+  bio: v.string(),
+  avatar: v.optional(v.string()),
+  own: v.boolean(),
+  following: v.boolean(),
+});
+
+export const postView = v.object({
+  id: v.id("posts"),
+  author: profileView,
+  photo: v.string(),
+  thumbnail: v.string(),
+  ratio: v.number(),
+  caption: v.string(),
+  createdAt: v.number(),
+  likes: v.number(),
+  liked: v.boolean(),
+  comments: v.number(),
+});
+
+/** Builds client-safe records, loading each profile once per query. */
+export function viewsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
+  const cache = new Map<
+    Id<"profiles">,
+    Promise<Infer<typeof profileView> | null>
+  >();
+
+  async function build(row: Doc<"profiles">) {
+    const media = row.avatarMediaId
+      ? await ctx.db.get("media", row.avatarMediaId)
+      : null;
+    const follow = await ctx.db
+      .query("follows")
+      .withIndex("by_pair", (q) =>
+        q.eq("followerId", viewerId).eq("followingId", row._id),
+      )
+      .unique();
+    return {
+      id: row._id,
+      username: row.username,
+      displayName: row.displayName,
+      bio: row.bio,
+      avatar: media ? await deliveryUrl(media, "avatar") : row.providerAvatar,
+      own: row._id === viewerId,
+      following: follow !== null,
+    };
+  }
+
+  function profile(id: Id<"profiles">) {
+    let view = cache.get(id);
+    if (!view) {
+      view = ctx.db
+        .get("profiles", id)
+        .then((row) => (row ? build(row) : null));
+      cache.set(id, view);
+    }
+    return view;
+  }
+
+  async function post(row: Doc<"posts">) {
+    const [author, media, like] = await Promise.all([
+      profile(row.authorId),
+      ctx.db.get("media", row.mediaId),
+      ctx.db
+        .query("likes")
+        .withIndex("by_post_and_profile", (q) =>
+          q.eq("postId", row._id).eq("profileId", viewerId),
+        )
+        .unique(),
+    ]);
+    if (!author || !media) return null;
+    return {
+      id: row._id,
+      author,
+      photo: await deliveryUrl(media, "full"),
+      thumbnail: await deliveryUrl(media, "thumbnail"),
+      ratio: (media.width ?? 1) / (media.height ?? 1),
+      caption: row.caption,
+      createdAt: row._creationTime,
+      likes: row.likeCount,
+      liked: like !== null,
+      comments: row.commentCount,
+    };
+  }
+
+  async function posts(rows: Doc<"posts">[]) {
+    const views = await Promise.all(rows.map(post));
+    return views.filter((view) => view !== null);
+  }
+
+  return { build, profile, post, posts };
+}

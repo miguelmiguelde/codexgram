@@ -1,8 +1,7 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
-import type { Profile } from "@/feed/profiles";
+import type { Person } from "@/feed/profiles";
 
-export const maya: Profile = {
-  id: "maya",
+export const maya: Person = {
   username: "maya.chen",
   avatar: require("../../assets/images/home/maya.png"),
 };

@@ -1,4 +1,4 @@
-import { useUser } from "@clerk/expo";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { Image } from "expo-image";
 import { Suggestions } from "@/explore/Suggestions";
 import { PhotoCard } from "@/explore/PhotoCard";
@@ -6,8 +6,8 @@ import { SymbolView } from "expo-symbols";
 import { useFeedSession } from "@/feed/FeedSession";
 import { useState, useRef } from "react";
 import {
+  ActivityIndicator,
   FlatList,
-  ScrollView,
   Keyboard,
   Pressable,
   StyleSheet,
@@ -17,23 +17,24 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Author } from "@/explore/Author";
-import { searchPeople, topics, type Topic } from "@/explore/discovery";
-import { ProfileSheet } from "@/feed/ProfileSheet";
-import type { Profile } from "@/feed/profiles";
+import { openProfile } from "@/feed/open-profile";
+import { api } from "../../../convex/_generated/api";
 
 export default function Explore() {
-  const { createPost, explorePosts: previews } = useFeedSession();
+  const { createPost, me } = useFeedSession();
+  const posts = usePaginatedQuery(api.posts.explore, me ? {} : "skip", {
+    initialNumItems: 30,
+  });
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
-  const [topic, setTopic] = useState<Topic>("All");
-  const { user } = useUser();
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
-  const [profile, setProfile] = useState<Profile | null>(null);
-
-  function openProfile(person: Profile) {
-    Keyboard.dismiss();
-    setProfile(person);
-  }
+  const found = useQuery(
+    api.profiles.search,
+    searching ? { term: query } : "skip",
+  );
+  // Keep the last matches on screen while the next keystroke loads.
+  const [people, setPeople] = useState(found);
+  if (found && found !== people) setPeople(found);
 
   function cancelSearch() {
     Keyboard.dismiss();
@@ -73,7 +74,7 @@ export default function Explore() {
               accessibilityLabel="Create post"
               accessibilityRole="button"
               style={[styles.action, { backgroundColor: "#eeedff" }]}
-              onPress={() => createPost(() => setTopic("All"))}
+              onPress={() => createPost()}
             >
               <SymbolView
                 name={{ ios: "plus", android: "add", web: "add" }}
@@ -145,7 +146,7 @@ export default function Explore() {
       {searching ? (
         <FlatList
           key="people"
-          data={searchPeople(user?.publicMetadata.following, query)}
+          data={people}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           contentContainerStyle={styles.results}
@@ -158,63 +159,40 @@ export default function Explore() {
             />
           )}
           ListEmptyComponent={
-            <Text accessibilityLiveRegion="polite" style={styles.empty}>
-              No people found. Try another name.
-            </Text>
+            people ? (
+              <Text accessibilityLiveRegion="polite" style={styles.empty}>
+                No people found. Try another name.
+              </Text>
+            ) : (
+              <ActivityIndicator color="#4935ff" />
+            )
           }
         />
       ) : (
         <FlatList
           key="posts"
-          data={
-            topic === "All"
-              ? previews
-              : previews.filter((p) => p.topics.includes(topic))
+          data={posts.results}
+          keyExtractor={(post) => post.id}
+          onEndReached={() => {
+            if (posts.status === "CanLoadMore") posts.loadMore(30);
+          }}
+          ListEmptyComponent={
+            posts.status === "LoadingFirstPage" ? (
+              <ActivityIndicator color="#4935ff" />
+            ) : (
+              <Text style={styles.empty}>
+                No posts yet. Be the first to share one.
+              </Text>
+            )
           }
           numColumns={3}
           columnWrapperStyle={{ gap: 6 }}
           contentContainerStyle={styles.grid}
-          ListHeaderComponent={
-            <>
-              <Suggestions onSelect={openProfile} />
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ gap: 6, paddingHorizontal: 4 }}
-              >
-                {topics.map((t) => (
-                  <Pressable
-                    key={t}
-                    testID={`topic-${t}`}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: t === topic }}
-                    onPress={() => setTopic(t)}
-                    style={[
-                      styles.chip,
-                      t === topic && { backgroundColor: "#5954ff" },
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        fontWeight: "600",
-                        color: t === topic ? "white" : "#545667",
-                      }}
-                    >
-                      {t}
-                    </Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-            </>
-          }
+          ListHeaderComponent={<Suggestions onSelect={openProfile} />}
           renderItem={({ item }) => (
             <PhotoCard item={item} onSelect={openProfile} />
           )}
         />
-      )}
-      {profile && (
-        <ProfileSheet profile={profile} onClose={() => setProfile(null)} />
       )}
     </SafeAreaView>
   );
@@ -230,15 +208,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     borderRadius: 18,
     backgroundColor: "#f6f6fa",
-  },
-  chip: {
-    minWidth: 39,
-    paddingHorizontal: 8,
-    minHeight: 26,
-    borderRadius: 15,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "#f3f4f8",
   },
   row: { flexDirection: "row", alignItems: "center", gap: 12 },
   search: {

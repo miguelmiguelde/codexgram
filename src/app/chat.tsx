@@ -1,7 +1,7 @@
 import { maya, useConversation, type Message } from "@/chat/Conversation";
 import { Avatar } from "@/feed/ProfileRow";
 import { useFeedSession } from "@/feed/FeedSession";
-import type { Profile } from "@/feed/profiles";
+import type { Person } from "@/feed/profiles";
 import { router } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { useRef, useState } from "react";
@@ -27,7 +27,7 @@ function Bubble({
 }: {
   message: Message;
   scale: number;
-  viewer: Profile;
+  viewer: Person;
 }) {
   const { outgoing, text, time } = message;
   const size = 44 * s;
