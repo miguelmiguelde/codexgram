@@ -1,14 +1,23 @@
+import "@/secure-random";
 import { ChatProvider } from "@/chat/Conversation";
-import { CommentsProvider } from "@/feed/Comments";
 import { FeedSessionProvider } from "@/feed/FeedSession";
+import { FollowsProvider } from "@/feed/Follows";
 import { LikesProvider } from "@/feed/Likes";
+import { ProfileGate } from "@/ProfileGate";
+import { useClerkForConvex } from "@/use-clerk-for-convex";
 import { ClerkProvider, useAuth } from "@clerk/expo";
 import { tokenCache } from "@clerk/expo/token-cache";
+import { ConvexReactClient } from "convex/react";
+import { ConvexProviderWithClerk } from "convex/react-clerk";
 import { Stack } from "expo-router";
-import { ActivityIndicator, View } from "react-native";
+import { ActivityIndicator, Platform, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 const publishableKey = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY;
+const convexUrl = process.env.EXPO_PUBLIC_CONVEX_URL;
+const convex =
+  convexUrl &&
+  new ConvexReactClient(convexUrl, { unsavedChangesWarning: false });
 
 export default function RootLayout() {
   if (!publishableKey) {
@@ -16,12 +25,17 @@ export default function RootLayout() {
       "Set EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY before starting Codexgram.",
     );
   }
+  if (!convex) {
+    throw new Error("Set EXPO_PUBLIC_CONVEX_URL before starting Codexgram.");
+  }
 
   return (
     <ClerkProvider publishableKey={publishableKey} tokenCache={tokenCache}>
-      <GestureHandlerRootView style={{ flex: 1 }}>
-        <SessionRoutes />
-      </GestureHandlerRootView>
+      <ConvexProviderWithClerk client={convex} useAuth={useClerkForConvex}>
+        <GestureHandlerRootView style={{ flex: 1 }}>
+          <SessionRoutes />
+        </GestureHandlerRootView>
+      </ConvexProviderWithClerk>
     </ClerkProvider>
   );
 }
@@ -41,8 +55,8 @@ function SessionRoutes() {
 
   return (
     <LikesProvider key={sessionId}>
-      <FeedSessionProvider>
-        <CommentsProvider>
+      <FollowsProvider>
+        <FeedSessionProvider>
           <ChatProvider>
             <Stack screenOptions={{ headerShown: false }}>
               <Stack.Protected guard={!isSignedIn}>
@@ -51,6 +65,7 @@ function SessionRoutes() {
               <Stack.Protected guard={isSignedIn}>
                 <Stack.Screen name="(tabs)" />
                 <Stack.Screen name="chat" />
+                <Stack.Screen name="profile/[id]" />
                 <Stack.Screen
                   name="settings"
                   options={{
@@ -59,9 +74,15 @@ function SessionRoutes() {
                     headerBackTitle: "Profile",
                   }}
                 />
+                {/* Not a modal: iOS would show a profile opened from here as
+                    a sheet, without the swipe back. It still slides up. */}
                 <Stack.Screen
                   name="post/[id]"
-                  options={{ presentation: "fullScreenModal" }}
+                  options={{
+                    animation:
+                      Platform.OS === "ios" ? "slide_from_bottom" : undefined,
+                    gestureEnabled: false,
+                  }}
                 />
                 <Stack.Screen
                   name="media"
@@ -74,9 +95,10 @@ function SessionRoutes() {
               </Stack.Protected>
               <Stack.Screen name="sso-callback" />
             </Stack>
+            <ProfileGate />
           </ChatProvider>
-        </CommentsProvider>
-      </FeedSessionProvider>
+        </FeedSessionProvider>
+      </FollowsProvider>
     </LikesProvider>
   );
 }

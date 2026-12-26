@@ -1,20 +1,30 @@
 import { PostPhoto } from "@/feed/PostPhoto";
-import { useComments } from "./Comments";
 import { usePostLike } from "./Likes";
 import { Image } from "expo-image";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { Post } from "./posts";
+import { Avatar } from "./ProfileRow";
+import { timeAgo } from "./time-ago";
 
 type Props = {
   post: Post;
+  now: number;
   scale: number;
+  onProfile: () => void;
   onComments: () => void;
   onMore: () => void;
 };
 
-export function PostCard({ post, scale: s, onComments, onMore }: Props) {
+export function PostCard({
+  post,
+  now,
+  scale: s,
+  onProfile,
+  onComments,
+  onMore,
+}: Props) {
   const { liked, likes, toggleLike } = usePostLike(post);
-  const { count } = useComments(post.id);
+  const count = post.comments;
   const body = { fontSize: 16.85 * s, lineHeight: 22.5 * s, color: "#101016" };
   return (
     <View>
@@ -24,12 +34,19 @@ export function PostCard({ post, scale: s, onComments, onMore }: Props) {
           { minHeight: 71 * s, paddingLeft: 19 * s, paddingRight: 10 * s },
         ]}
       >
-        <Image
-          source={post.avatar}
-          style={{ width: 48 * s, height: 48 * s, borderRadius: 24 * s }}
-        />
-        <View style={{ flex: 1, marginLeft: 16 * s }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`View ${post.author.username}’s profile`}
+          testID={"author-avatar-" + post.id}
+          onPress={onProfile}
+        >
+          <Avatar profile={post.author} size={48 * s} />
+        </Pressable>
+        <View style={{ flex: 1, marginLeft: 16 * s, alignItems: "flex-start" }}>
           <Text
+            accessibilityRole="link"
+            testID={"author-name-" + post.id}
+            onPress={onProfile}
             style={{
               color: "#15141e",
               fontWeight: "700",
@@ -37,13 +54,14 @@ export function PostCard({ post, scale: s, onComments, onMore }: Props) {
               lineHeight: 24 * s,
             }}
           >
-            {post.author}
+            {post.author.username}
           </Text>
-          <Text style={[body, styles.muted]}>{post.time}</Text>
+          <Text style={[body, styles.muted]}>{timeAgo(post.createdAt, now)}</Text>
         </View>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Post options"
+          testID={"options-" + post.id}
           onPress={onMore}
           style={[styles.action, { width: 44 * s }]}
         >
@@ -95,17 +113,14 @@ export function PostCard({ post, scale: s, onComments, onMore }: Props) {
         <Text style={[body, styles.bold, { fontSize: 17.4 * s }]}>
           {likes} {likes === 1 ? "like" : "likes"}
         </Text>
-        <View style={[styles.row, { flexWrap: "wrap" }]}>
+        {!!post.caption && (
           <Text style={[body, { fontSize: 16.75 * s }]}>
-            <Text style={styles.bold}>{post.author}</Text> {post.caption}
+            <Text style={styles.bold} onPress={onProfile}>
+              {post.author.username}
+            </Text>{" "}
+            {post.caption}
           </Text>
-          {post.id === "mountains" && (
-            <Image
-              source={require("../../assets/images/home/peak.png")}
-              style={{ marginLeft: 4 * s, width: 29 * s, height: 20 * s }}
-            />
-          )}
-        </View>
+        )}
         <Pressable
           accessibilityRole="button"
           testID={"comments-" + post.id}

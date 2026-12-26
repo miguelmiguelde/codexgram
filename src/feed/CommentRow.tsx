@@ -4,28 +4,20 @@ import { useEffect, useRef, useState } from "react";
 import { BackHandler, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Avatar } from "./ProfileRow";
-import type { Profile } from "./profiles";
-import { type Comment, viewerId, commenters } from "./Comments";
+import type { Comment } from "./Comments";
+import { openProfile } from "./open-profile";
+import { timeAgo } from "./time-ago";
 
 type Props = {
   row: Comment;
-  viewer: Profile;
   now: number;
   onReply: () => void;
   onOptions: (y: number) => void;
 };
 
-export function CommentRow({ row, viewer, now, onReply, onOptions }: Props) {
+export function CommentRow({ row, now, onReply, onOptions }: Props) {
   const more = useRef<React.ComponentRef<typeof View>>(null);
-  const own = row.authorId === viewerId;
-  const author = own ? viewer : commenters.get(row.authorId)!;
-  const minutes = Math.floor((now - row.createdAt) / 60000);
-  const when =
-    minutes < 1
-      ? "Just now"
-      : minutes < 60
-        ? minutes + "m ago"
-        : Math.floor(minutes / 60) + "h ago";
+  const { author } = row;
   const kind = row.parentId ? "reply" : "comment";
   if (!row.text) return <Text style={styles.deleted}>Comment deleted</Text>;
   return (
@@ -33,13 +25,27 @@ export function CommentRow({ row, viewer, now, onReply, onOptions }: Props) {
       testID={"entry-" + row.id}
       style={[styles.row, !!row.parentId && styles.reply]}
     >
-      <Avatar profile={author} size={row.parentId ? 34 : 46} />
+      <Pressable
+        testID={"comment-avatar-" + row.id}
+        accessibilityRole="button"
+        accessibilityLabel={`View ${author.username}’s profile`}
+        onPress={() => openProfile(author)}
+        style={{ alignSelf: "flex-start" }}
+      >
+        <Avatar profile={author} size={row.parentId ? 34 : 46} />
+      </Pressable>
       <View style={{ flex: 1 }}>
         <View style={styles.byline}>
-          <Text numberOfLines={1} style={styles.name}>
+          <Text
+            testID={"comment-author-" + row.id}
+            accessibilityRole="button"
+            numberOfLines={1}
+            onPress={() => openProfile(author)}
+            style={styles.name}
+          >
             {author.username}
           </Text>
-          <Text style={styles.time}>{when}</Text>
+          <Text style={styles.time}>{timeAgo(row.createdAt, now)}</Text>
         </View>
         <Text style={styles.body}>{row.text}</Text>
         <Pressable
@@ -53,7 +59,7 @@ export function CommentRow({ row, viewer, now, onReply, onOptions }: Props) {
           <Text style={styles.label}>Reply</Text>
         </Pressable>
       </View>
-      {own && (
+      {author.own && (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={"More options for your " + kind}

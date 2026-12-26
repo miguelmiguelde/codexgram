@@ -1,6 +1,15 @@
 # Codexgram — MVP roadmap
 
-**Status** — Planning complete. Implementation has not started.
+**Status** — Social core connected to Convex. Photo posts, likes, comments, follows, profiles and people search use live data. Messages and Activity are still placeholders.
+
+### Progress notes
+
+- **Setup needed** — Clerk needs a JWT template named `convex` with the claim `aud: "convex"`. It exists on the development instance only. The three `CLOUDINARY_*` variables are set and verified on the development deployment. `CLERK_JWT_ISSUER_DOMAIN` is set on the development deployment only.
+- **Profiles** — Created automatically on first sign-in and editable afterwards. The Phase 2 setup screen is not built.
+- **Comments** — One level of replies, plus editing, matching the built UI instead of the flat list in Phase 6.
+- **Explore topics** — Removed because posts have no topic data.
+- **Media privacy** — Photos are stored as authenticated assets behind signed URLs. Those URLs do not expire, so someone who saved one can open it until the post is deleted. Decide whether that is acceptable before adding blocking.
+- **Not started from Phases 4 to 6** — Video, camera capture, follower and following lists, and the activity screen.
 
 Build a simple mobile app where friends and peers can catch up through photos, short videos, comments, and private conversations. The first beta serves up to 20 regular testers. Success means two people can join, find each other, follow, publish, interact, and exchange messages on real Android devices.
 

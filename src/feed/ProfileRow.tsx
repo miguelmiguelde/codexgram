@@ -3,7 +3,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { SymbolView } from "expo-symbols";
 import { useState } from "react";
 import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
-import type { Profile } from "./profiles";
+import type { Person, Profile } from "./profiles";
 
 const rings = [
   ["#6155ff", "#36c5ee"],
@@ -13,7 +13,7 @@ const rings = [
   ["#4975ff", "#44d7ae"],
 ] as const;
 
-export function Avatar({ profile, size }: { profile: Profile; size: number }) {
+export function Avatar({ profile, size }: { profile: Person; size: number }) {
   const [failed, setFailed] = useState(false);
   const shape = { width: size, height: size, borderRadius: size / 2 };
   if (!profile.avatar || failed) {

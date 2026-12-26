@@ -9,8 +9,9 @@ import {
   View,
 } from "react-native";
 import { Avatar } from "./ProfileRow";
-import type { Profile } from "./profiles";
-import { commenters, viewerId, type Comment } from "./Comments";
+import { showError } from "@/errors";
+import type { Person } from "./profiles";
+import type { Comment } from "./Comments";
 
 type Mode = { type: "edit" | "reply"; row: Comment };
 export type ComposerHandle = {
@@ -20,13 +21,14 @@ export type ComposerHandle = {
   cancelIfTarget: (id: string) => void;
 };
 type Props = {
-  viewer: Profile;
+  viewer: Person;
   ref: Ref<ComposerHandle>;
-  onSend: (text: string, mode?: Mode) => void;
+  onSend: (text: string, mode?: Mode) => Promise<void>;
 };
 export function CommentComposer({ viewer, ref, onSend }: Props) {
   const [value, setValue] = useState("");
   const [mode, setMode] = useState<Mode>();
+  const [busy, setBusy] = useState(false);
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const draft = useRef("");
   function reset() {
@@ -41,15 +43,11 @@ export function CommentComposer({ viewer, ref, onSend }: Props) {
     start(next) {
       if (!mode) draft.current = value;
       setMode(next);
-      const author =
-        next.row.authorId === viewerId
-          ? viewer
-          : commenters.get(next.row.authorId)!;
       setValue(
         next.type === "edit"
           ? next.row.text
           : next.row.parentId
-            ? "@" + author.username + " "
+            ? "@" + next.row.author.username + " "
             : "",
       );
       requestAnimationFrame(() => input.current?.focus());
@@ -58,17 +56,25 @@ export function CommentComposer({ viewer, ref, onSend }: Props) {
       if (mode?.row.id === id) reset();
     },
   }));
-  const target =
-    mode?.type === "reply"
-      ? mode.row.authorId === viewerId
-        ? viewer
-        : commenters.get(mode.row.authorId)
-      : undefined;
+  const target = mode?.type === "reply" ? mode.row.author : undefined;
   const disabled =
+    busy ||
     !value.trim() ||
     (!!target &&
       !!mode?.row.parentId &&
       value.trim() === "@" + target.username);
+  async function submit() {
+    if (disabled) return;
+    setBusy(true);
+    try {
+      await onSend(value.trim(), mode);
+      reset();
+    } catch (error) {
+      // The text stays in the box so it can be sent again.
+      showError("Couldn’t save your comment", error);
+    }
+    setBusy(false);
+  }
   return (
     <View style={styles.bar}>
       {mode && (
@@ -101,6 +107,7 @@ export function CommentComposer({ viewer, ref, onSend }: Props) {
           style={styles.input}
           multiline
           maxLength={500}
+          editable={!busy}
           value={value}
           onChangeText={setValue}
         />
@@ -115,13 +122,8 @@ export function CommentComposer({ viewer, ref, onSend }: Props) {
                 : "Send comment"
           }
           disabled={disabled}
-          style={({ pressed }) => [styles.send, pressed && { opacity: 0.7 }]}
-          onPress={() => {
-            if (!disabled) {
-              onSend(value.trim(), mode);
-              reset();
-            }
-          }}
+          style={({ pressed }) => [styles.send, (pressed || busy) && { opacity: 0.7 }]}
+          onPress={submit}
         >
           <SymbolView
             name={{
