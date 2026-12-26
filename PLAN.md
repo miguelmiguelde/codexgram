@@ -1,6 +1,6 @@
 # Codexgram — MVP roadmap
 
-**Status** — Social core connected to Convex. Photo posts, likes, comments, follows, profiles and people search use live data. Messages and Activity are still placeholders.
+**Status** — Social core connected to Convex. Photo posts, likes, comments, follows, profiles, people search and direct messages use live data. Messages can carry a photo, which only the two members can open. Activity is still a placeholder. Group chats are not built.
 
 ### Progress notes
 

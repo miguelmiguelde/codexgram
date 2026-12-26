@@ -1,4 +1,5 @@
 import { useAuth, useUser } from "@clerk/expo";
+import { Image } from "expo-image";
 import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
 import { Alert, Pressable, StyleSheet, Text } from "react-native";
@@ -13,6 +14,9 @@ export default function SettingsScreen() {
     setBusy(true);
     try {
       await signOut();
+      // Chat photos shouldn't stay on a phone after its member leaves.
+      Image.clearMemoryCache();
+      Image.clearDiskCache();
     } catch {
       Alert.alert("Couldn’t sign out", "Check your connection and try again.");
       setBusy(false);

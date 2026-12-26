@@ -39,9 +39,16 @@ export function LikeButton({ post, overlay = false }: Props) {
           tintColor={color}
         />
       )}
-      {overlay && (
-        <Text style={{ color, fontSize: 12, fontWeight: "700" }}>{likes}</Text>
-      )}
+      <Text
+        style={{
+          color,
+          fontSize: overlay ? 12 : 17,
+          fontWeight: "700",
+          fontVariant: ["tabular-nums"],
+        }}
+      >
+        {likes}
+      </Text>
     </Pressable>
   );
 }

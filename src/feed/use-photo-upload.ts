@@ -15,20 +15,26 @@ export function usePhotoUpload() {
   /** Sends the file straight to Cloudinary with a one-time signature. */
   async function send(
     photo: ImagePickerAsset,
-    purpose: "post" | "avatar",
+    purpose: "post" | "avatar" | "message",
     onProgress?: (fraction: number) => void,
   ): Promise<Id<"media">> {
     const file = new File(photo.uri);
     if (file.size > maxBytes)
       throw new ConvexError("Choose a photo smaller than 10 MB.");
     const { mediaId, url, fields } = await authorize({ purpose });
+    let shown = 0;
     const { status } = await file.upload(url, {
       uploadType: UploadType.MULTIPART,
       fieldName: "file",
       mimeType: photo.mimeType ?? "image/jpeg",
       parameters: fields,
       onProgress: ({ bytesSent, totalBytes }) => {
-        if (totalBytes > 0) onProgress?.(bytesSent / totalBytes);
+        // Coarse steps keep lists from rerendering on every packet.
+        const step = Math.floor((bytesSent / totalBytes) * 20) / 20;
+        if (step > shown) {
+          shown = step;
+          onProgress?.(step);
+        }
       },
     });
     if (status === 400)

@@ -7,7 +7,6 @@ import { CommentMenu, CommentRow } from "@/feed/CommentRow";
 import { type Comment, useComments } from "@/feed/Comments";
 import { useFeedSession } from "@/feed/FeedSession";
 import { LikeButton } from "@/feed/LikeButton";
-import { type Likeable, usePostLike } from "@/feed/Likes";
 import { Avatar } from "@/feed/ProfileRow";
 import { openProfile } from "@/feed/open-profile";
 import { useQuery } from "convex/react";
@@ -27,7 +26,10 @@ import {
   Text,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import { api } from "../../../convex/_generated/api";
 
 export default function PostDetail() {
@@ -108,6 +110,7 @@ function PostPage({
   const jump = useRef(section === "comments");
   const reveal = useRef<string | null>(null);
   const now = useNow();
+  const insets = useSafeAreaInsets();
   function showComments(animated = true) {
     scroll.current?.scrollTo({ y: start.current, animated });
   }
@@ -116,7 +119,9 @@ function PostPage({
   }
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior="padding"
+      // Android keeps the safe area's bottom inset while the keyboard is open.
+      keyboardVerticalOffset={Platform.OS === "android" ? -insets.bottom : 0}
       style={styles.page}
     >
       <SafeAreaView style={styles.page}>
@@ -302,10 +307,10 @@ function PostActions({
   post,
   onComments,
 }: {
-  post: Likeable;
+  post: Post;
   onComments: () => void;
 }) {
-  const { likes } = usePostLike(post);
+  const { comments } = post;
   return (
     <View style={styles.actions}>
       <LikeButton post={post} />
@@ -313,17 +318,19 @@ function PostActions({
         testID="detail-comments"
         accessibilityLabel="Comments"
         accessibilityRole="button"
+        accessibilityValue={{
+          text: `${comments} ${comments === 1 ? "comment" : "comments"}`,
+        }}
         hitSlop={8}
         onPress={onComments}
+        style={styles.commentAction}
       >
         <Image
           source={require("../../../assets/images/home/comment.png")}
           style={{ width: 26, height: 24 }}
         />
+        <Text style={styles.actionCount}>{comments}</Text>
       </Pressable>
-      <Text style={styles.likes}>
-        {likes} {likes === 1 ? "like" : "likes"}
-      </Text>
     </View>
   );
 }
@@ -353,17 +360,21 @@ const styles = StyleSheet.create({
   actions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 16,
+    gap: 26,
     paddingHorizontal: 7,
     height: 50,
   },
-  likes: {
-    paddingLeft: 15,
-    borderLeftWidth: 1,
-    borderColor: "#cccfd9",
+  commentAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: 44,
+  },
+  actionCount: {
     fontWeight: "700",
     fontSize: 17,
     color: "#15141e",
+    fontVariant: ["tabular-nums"],
   },
   caption: {
     fontSize: 16,
