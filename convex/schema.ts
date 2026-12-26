@@ -1,6 +1,12 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
+export const mediaPurpose = v.union(
+  v.literal("post"),
+  v.literal("avatar"),
+  v.literal("message"),
+);
+
 export default defineSchema({
   profiles: defineTable({
     // Clerk identity. Never returned to clients.
@@ -31,9 +37,9 @@ export default defineSchema({
 
   media: defineTable({
     ownerId: v.id("profiles"),
-    purpose: v.union(v.literal("post"), v.literal("avatar")),
+    purpose: mediaPurpose,
     // pending: upload authorized. ready: Cloudinary confirmed the file.
-    // attached: used by a post or profile.
+    // attached: used by a post, profile or message.
     status: v.union(
       v.literal("pending"),
       v.literal("ready"),
@@ -68,4 +74,31 @@ export default defineSchema({
   })
     .index("by_post", ["postId"])
     .index("by_parent", ["parentId"]),
+
+  // Shared by exactly two members, each with their own row below.
+  conversations: defineTable({}),
+
+  conversationMembers: defineTable({
+    conversationId: v.id("conversations"),
+    profileId: v.id("profiles"),
+    otherId: v.id("profiles"),
+    lastMessageId: v.id("messages"),
+    lastMessageAt: v.number(),
+    // Private to this member.
+    unread: v.number(),
+  })
+    .index("by_pair", ["profileId", "otherId"])
+    .index("by_recent", ["profileId", "lastMessageAt"])
+    .index("by_conversation", ["conversationId", "profileId"]),
+
+  messages: defineTable({
+    conversationId: v.id("conversations"),
+    senderId: v.id("profiles"),
+    // The caption when there is a photo, and then it may be empty.
+    text: v.string(),
+    mediaId: v.optional(v.id("media")),
+    clientId: v.string(),
+  })
+    .index("by_conversation", ["conversationId"])
+    .index("by_sender_and_client", ["senderId", "clientId"]),
 });

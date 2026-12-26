@@ -7,7 +7,9 @@ import { useState } from "react";
 import {
   Alert,
   Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -121,7 +123,12 @@ export function EditProfile({ profile, onSave, onClose }: Props) {
 
   return (
     <Modal animationType="slide" onRequestClose={onClose}>
-      <View style={styles.page}>
+      {/* On iOS the scroll view makes room for the keyboard itself. */}
+      <KeyboardAvoidingView
+        behavior="padding"
+        enabled={Platform.OS === "android"}
+        style={styles.page}
+      >
         <View
           style={[
             styles.header,
@@ -357,7 +364,7 @@ export function EditProfile({ profile, onSave, onClose }: Props) {
             </Text>
           </Pressable>
         </ScrollView>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

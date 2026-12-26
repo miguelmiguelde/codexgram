@@ -1,5 +1,6 @@
 import "@/secure-random";
-import { ChatProvider } from "@/chat/Conversation";
+import { OnlineStatus } from "@/chat/OnlineStatus";
+import { OutboxProvider } from "@/chat/Outbox";
 import { FeedSessionProvider } from "@/feed/FeedSession";
 import { FollowsProvider } from "@/feed/Follows";
 import { LikesProvider } from "@/feed/Likes";
@@ -57,14 +58,22 @@ function SessionRoutes() {
     <LikesProvider key={sessionId}>
       <FollowsProvider>
         <FeedSessionProvider>
-          <ChatProvider>
+          <OutboxProvider>
             <Stack screenOptions={{ headerShown: false }}>
               <Stack.Protected guard={!isSignedIn}>
                 <Stack.Screen name="index" />
               </Stack.Protected>
               <Stack.Protected guard={isSignedIn}>
                 <Stack.Screen name="(tabs)" />
-                <Stack.Screen name="chat" />
+                <Stack.Screen name="chat/[id]" />
+                <Stack.Screen
+                  name="new-message"
+                  options={{
+                    headerShown: true,
+                    title: "New message",
+                    headerBackTitle: "Messages",
+                  }}
+                />
                 <Stack.Screen name="profile/[id]" />
                 <Stack.Screen
                   name="settings"
@@ -92,11 +101,20 @@ function SessionRoutes() {
                     gestureEnabled: false,
                   }}
                 />
+                <Stack.Screen
+                  name="chat-photo"
+                  options={{
+                    presentation: "transparentModal",
+                    animation: "fade",
+                    gestureEnabled: false,
+                  }}
+                />
               </Stack.Protected>
               <Stack.Screen name="sso-callback" />
             </Stack>
             <ProfileGate />
-          </ChatProvider>
+            <OnlineStatus />
+          </OutboxProvider>
         </FeedSessionProvider>
       </FollowsProvider>
     </LikesProvider>

@@ -33,18 +33,12 @@ export function usePublishing() {
           item.key === key ? { ...item, ...values } : item,
         ),
       );
-    let shown = 0;
     try {
       let { mediaId } = upload;
       if (!mediaId) {
-        mediaId = await send(photo, "post", (fraction) => {
-          // Coarse steps keep the feed from rerendering on every packet.
-          const step = Math.floor(fraction * 20) / 20;
-          if (step > shown) {
-            shown = step;
-            change({ progress: step });
-          }
-        });
+        mediaId = await send(photo, "post", (progress) =>
+          change({ progress }),
+        );
         change({ mediaId, progress: 1 });
       }
       await verify(mediaId);

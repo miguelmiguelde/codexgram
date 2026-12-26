@@ -11,7 +11,14 @@ export function credentials() {
   return { cloud, key, secret };
 }
 
+/** Where the phone uploads to. */
 export const publicIdFor = (id: Id<"media">) => `codexgram/${id}`;
+
+/**
+ * Where chat photos live once verified. Cloudinary hands the uploader a
+ * permanent link to the first location, and moving the file breaks it.
+ */
+export const chatPublicIdFor = (id: Id<"media">) => `codexgram/chat/${id}`;
 
 async function sha1(text: string) {
   return new Uint8Array(
@@ -33,22 +40,29 @@ export async function sign(params: Record<string, string>, secret: string) {
 const sizes = {
   full: "c_limit,f_auto,q_auto,w_1440",
   thumbnail: "c_fill,f_auto,h_500,q_auto,w_400",
+  chat: "c_limit,f_webp,q_auto,w_1440",
+  chatThumbnail: "c_limit,f_webp,q_auto,w_720",
   avatar: "c_fill,f_auto,g_auto,h_360,q_auto,w_360",
 };
 
 /**
  * Signed URL for an authenticated asset. The original isn't publicly readable,
- * and a changed transformation fails the signature check.
+ * and a changed transformation fails the signature check. The link itself never
+ * expires, so links to chat photos must stay on the server.
  */
 export async function deliveryUrl(
   media: Doc<"media">,
   size: keyof typeof sizes,
 ) {
   const { cloud, secret } = credentials();
-  const path = `${sizes[size]}/${publicIdFor(media._id)}`;
+  const publicId =
+    media.purpose === "message"
+      ? chatPublicIdFor(media._id)
+      : publicIdFor(media._id);
+  const path = `${sizes[size]}/${publicId}`;
   const signature = btoa(String.fromCharCode(...(await sha1(path + secret))))
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .slice(0, 8);
-  return `https://res.cloudinary.com/${cloud}/image/authenticated/s--${signature}--/${sizes[size]}/v${media.version ?? 1}/${publicIdFor(media._id)}`;
+  return `https://res.cloudinary.com/${cloud}/image/authenticated/s--${signature}--/${sizes[size]}/v${media.version ?? 1}/${publicId}`;
 }

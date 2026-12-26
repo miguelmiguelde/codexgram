@@ -1,6 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
+import { areMutual } from "./model/follows";
 import { getViewer, requireViewer } from "./model/viewer";
 import { profileView, viewsFor } from "./model/views";
 import { discard } from "./media";
@@ -25,6 +26,7 @@ const detailedView = v.object({
   posts: v.number(),
   followers: v.number(),
   followed: v.number(),
+  canMessage: v.boolean(),
 });
 
 async function detailed(ctx: QueryCtx, viewer: Doc<"profiles">, id: Id<"profiles">) {
@@ -35,6 +37,7 @@ async function detailed(ctx: QueryCtx, viewer: Doc<"profiles">, id: Id<"profiles
     posts: row.postCount,
     followers: row.followerCount,
     followed: row.followingCount,
+    canMessage: await areMutual(ctx, viewer._id, id),
   };
 }
 

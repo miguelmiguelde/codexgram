@@ -24,8 +24,10 @@ export function PostCard({
   onMore,
 }: Props) {
   const { liked, likes, toggleLike } = usePostLike(post);
-  const count = post.comments;
+  const comments = post.comments;
   const body = { fontSize: 16.85 * s, lineHeight: 22.5 * s, color: "#101016" };
+  const action = [styles.action, { gap: 7 * s, paddingHorizontal: 7 * s }];
+  const count = [styles.count, { fontSize: 17.4 * s }];
   return (
     <View>
       <View
@@ -63,7 +65,7 @@ export function PostCard({
           accessibilityLabel="Post options"
           testID={"options-" + post.id}
           onPress={onMore}
-          style={[styles.action, { width: 44 * s }]}
+          style={[styles.action, styles.more, { width: 44 * s }]}
         >
           <Image
             source={require("../../assets/images/home/more.png")}
@@ -75,7 +77,7 @@ export function PostCard({
       <View
         style={[
           styles.row,
-          { height: 44 * s, paddingLeft: 11 * s, gap: 10 * s },
+          { height: 44 * s, paddingLeft: 11 * s, gap: 12 * s },
         ]}
       >
         <Pressable
@@ -83,8 +85,11 @@ export function PostCard({
           testID={"like-" + post.id}
           accessibilityLabel={liked ? "Unlike" : "Like"}
           accessibilityState={{ selected: liked }}
+          accessibilityValue={{
+            text: `${likes} ${likes === 1 ? "like" : "likes"}`,
+          }}
           onPress={toggleLike}
-          style={[styles.action, { width: 45 * s }]}
+          style={action}
         >
           <Image
             source={
@@ -95,56 +100,43 @@ export function PostCard({
             style={{ width: 31 * s, height: 27 * s }}
             contentFit="contain"
           />
+          <Text style={count}>{likes}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
           testID={"comment-" + post.id}
           accessibilityLabel="Comment"
+          accessibilityValue={{
+            text: `${comments} ${comments === 1 ? "comment" : "comments"}`,
+          }}
           onPress={onComments}
-          style={[styles.action, { width: 44 * s }]}
+          style={action}
         >
           <Image
             source={require("../../assets/images/home/comment.png")}
             style={{ width: 27 * s, height: 24 * s }}
           />
+          <Text style={count}>{comments}</Text>
         </Pressable>
       </View>
-      <View style={{ paddingHorizontal: 20 * s }}>
-        <Text style={[body, styles.bold, { fontSize: 17.4 * s }]}>
-          {likes} {likes === 1 ? "like" : "likes"}
-        </Text>
-        {!!post.caption && (
-          <Text style={[body, { fontSize: 16.75 * s }]}>
-            <Text style={styles.bold} onPress={onProfile}>
-              {post.author.username}
-            </Text>{" "}
-            {post.caption}
-          </Text>
-        )}
-        <Pressable
-          accessibilityRole="button"
-          testID={"comments-" + post.id}
-          onPress={onComments}
-          hitSlop={8}
-          style={{
-            marginTop: 5 * s,
-            marginBottom: 17 * s,
-            alignSelf: "flex-start",
-          }}
+      {!!post.caption && (
+        <Text
+          style={[
+            body,
+            { fontSize: 16.75 * s, marginHorizontal: 20 * s, marginTop: 2 * s },
+          ]}
         >
-          <Text style={[body, styles.muted]}>
-            {count > 1
-              ? `View all ${count} comments`
-              : count
-                ? "View 1 comment"
-                : "Add a comment"}
-          </Text>
-        </Pressable>
-      </View>
+          <Text style={styles.bold} onPress={onProfile}>
+            {post.author.username}
+          </Text>{" "}
+          {post.caption}
+        </Text>
+      )}
       <View
         style={{
           backgroundColor: "#dedfe5",
           marginHorizontal: 7 * s,
+          marginTop: (post.caption ? 17 : 8) * s,
           height: s,
         }}
       />
@@ -156,10 +148,8 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center" },
   muted: { color: "#606475", fontWeight: "500" },
   bold: { fontWeight: "700", color: "#09090c" },
-  action: {
-    alignItems: "center",
-    justifyContent: "center",
-    width: 44,
-    minHeight: 44,
-  },
+  action: { flexDirection: "row", alignItems: "center", minHeight: 44 },
+  more: { justifyContent: "center" },
+  // Equal-width digits, so a changing count doesn't nudge its neighbor.
+  count: { fontWeight: "700", color: "#09090c", fontVariant: ["tabular-nums"] },
 });
