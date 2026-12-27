@@ -1,4 +1,4 @@
-import { Image } from "expo-image";
+import { MemberPhoto } from "@/photos/MemberPhoto";
 import { LinearGradient } from "expo-linear-gradient";
 import { SymbolView } from "expo-symbols";
 import { useState } from "react";
@@ -28,7 +28,7 @@ export function Avatar({ profile, size }: { profile: Person; size: number }) {
     );
   }
   return (
-    <Image
+    <MemberPhoto
       source={profile.avatar}
       style={shape}
       contentFit="cover"
@@ -40,14 +40,16 @@ export function Avatar({ profile, size }: { profile: Person; size: number }) {
 type Props = {
   profiles: readonly Profile[];
   onSelect: (profile: Profile) => void;
+  onEndReached: () => void;
 };
 
-export function ProfileRow({ profiles, onSelect }: Props) {
+export function ProfileRow({ profiles, onSelect, onEndReached }: Props) {
   return (
     <FlatList
       horizontal
       testID="following-row"
       data={profiles}
+      onEndReached={onEndReached}
       keyExtractor={(profile) => profile.id}
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={styles.content}

@@ -20,6 +20,9 @@ export const publicIdFor = (id: Id<"media">) => `codexgram/${id}`;
  */
 export const chatPublicIdFor = (id: Id<"media">) => `codexgram/chat/${id}`;
 
+/** Where older posts and profile pictures live once moved. */
+export const movedPublicIdFor = (id: Id<"media">) => `codexgram/moved/${id}`;
+
 async function sha1(text: string) {
   return new Uint8Array(
     await crypto.subtle.digest("SHA-1", new TextEncoder().encode(text)),
@@ -48,17 +51,21 @@ const sizes = {
 /**
  * Signed URL for an authenticated asset. The original isn't publicly readable,
  * and a changed transformation fails the signature check. The link itself never
- * expires, so links to chat photos must stay on the server.
+ * expires, so it must stay on the server. Phones use `/photos` and
+ * `/chat-photos` instead, which check who is asking.
  */
 export async function deliveryUrl(
   media: Doc<"media">,
   size: keyof typeof sizes,
+  moved = false,
 ) {
   const { cloud, secret } = credentials();
   const publicId =
     media.purpose === "message"
       ? chatPublicIdFor(media._id)
-      : publicIdFor(media._id);
+      : moved
+        ? movedPublicIdFor(media._id)
+        : publicIdFor(media._id);
   const path = `${sizes[size]}/${publicId}`;
   const signature = btoa(String.fromCharCode(...(await sha1(path + secret))))
     .replaceAll("+", "-")

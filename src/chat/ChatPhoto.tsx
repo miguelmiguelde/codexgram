@@ -1,7 +1,7 @@
 import { Image } from "expo-image";
 import { SymbolView } from "expo-symbols";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { usePrivatePhoto } from "./private-photo";
+import { useMemberPhoto } from "@/photos/MemberPhoto";
 
 export type BubblePhoto = {
   ratio: number;
@@ -28,7 +28,9 @@ export function ChatPhoto({
   onPress,
 }: Props) {
   const { ratio, uri, messageId, progress } = photo;
-  const remote = usePrivatePhoto(uri ? undefined : messageId, "thumbnail");
+  const remote = useMemberPhoto(
+    uri || !messageId ? undefined : `/chat-photos/${messageId}/thumbnail`,
+  );
   return (
     <Pressable
       testID={`chat-photo-${messageId ?? "sending"}`}
@@ -42,6 +44,8 @@ export function ChatPhoto({
         <Image
           source={uri ?? remote.source}
           onError={uri ? undefined : remote.onError}
+          // Phones ignore the response's no-store, so never on disk.
+          cachePolicy="memory"
           transition={uri ? 0 : 120}
           style={StyleSheet.absoluteFill}
         />

@@ -1,5 +1,5 @@
 import { SymbolView } from "expo-symbols";
-import { Image } from "expo-image";
+import { MemberPhoto } from "@/photos/MemberPhoto";
 import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import { PhotoGestures } from "@/feed/PhotoGestures";
@@ -31,7 +31,7 @@ export function PhotoCard({
           onOpen={openPost}
           style={StyleSheet.absoluteFill}
         >
-          <Image
+          <MemberPhoto
             source={item.thumbnail}
             style={StyleSheet.absoluteFill}
             contentFit="cover"

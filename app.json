@@ -40,7 +40,8 @@
         "expo-image-picker",
         {
           "photosPermission": "Codexgram uses your photos when you choose one to share.",
-          "cameraPermission": "Codexgram uses your camera when you take a photo to share."
+          "cameraPermission": "Codexgram uses your camera when you take a photo to share.",
+          "microphonePermission": false
         }
       ]
     ],

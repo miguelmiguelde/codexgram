@@ -50,6 +50,41 @@ export default defineSchema({
     version: v.optional(v.number()),
   }),
 
+  // The tables from here to `posts` hold upload and cleanup state. They are
+  // separate, rather than fields on `media`, so that the previous backend's
+  // schema still accepts every stored document if it has to be redeployed.
+
+  /** One authorized upload, until its photo is used or removed. */
+  uploads: defineTable({
+    mediaId: v.id("media"),
+    // Chat photos can only be sent to the person they were authorized for.
+    recipientId: v.optional(v.id("profiles")),
+    // Failed checks with Cloudinary, and when the next one is allowed.
+    attempts: v.number(),
+    nextCheckAt: v.number(),
+    // While in the future, a check is already running.
+    checkingUntil: v.number(),
+  }).index("by_media", ["mediaId"]),
+
+  /** Photos moved to a new address, which ends links copied before the move. */
+  mediaMoves: defineTable({ mediaId: v.id("media") }).index("by_media", [
+    "mediaId",
+  ]),
+
+  /** Files Cloudinary still has to delete. A row goes once it confirms. */
+  mediaDeletions: defineTable({
+    publicId: v.string(),
+    attempts: v.number(),
+    // The hourly sweep picks up rows whose own retry never ran.
+    overdueAt: v.number(),
+    lastError: v.optional(v.string()),
+  })
+    .index("by_public_id", ["publicId"])
+    .index("by_overdue", ["overdueAt"]),
+
+  /** Set after Cloudinary reports that the hourly quota is used up. */
+  providerPauses: defineTable({ until: v.number() }),
+
   posts: defineTable({
     authorId: v.id("profiles"),
     mediaId: v.id("media"),
@@ -73,6 +108,7 @@ export default defineSchema({
     parentId: v.optional(v.id("comments")),
   })
     .index("by_post", ["postId"])
+    .index("by_thread", ["postId", "parentId"])
     .index("by_parent", ["parentId"]),
 
   // Shared by exactly two members, each with their own row below.
@@ -89,6 +125,7 @@ export default defineSchema({
   })
     .index("by_pair", ["profileId", "otherId"])
     .index("by_recent", ["profileId", "lastMessageAt"])
+    .index("by_unread", ["profileId", "unread"])
     .index("by_conversation", ["conversationId", "profileId"]),
 
   messages: defineTable({

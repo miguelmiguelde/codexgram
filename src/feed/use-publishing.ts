@@ -1,6 +1,7 @@
 import { errorMessage } from "@/errors";
 import { useMutation } from "convex/react";
-import type { ImagePickerAsset } from "expo-image-picker";
+import { preparePhoto } from "@/photos/prepare";
+import type { Photo } from "@/photos/picker";
 import { useState } from "react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
@@ -8,7 +9,7 @@ import { usePhotoUpload } from "./use-photo-upload";
 
 export type Upload = {
   key: string;
-  photo: ImagePickerAsset;
+  photo: Photo;
   caption: string;
   progress: number;
   /** Set once the file is stored, so a retry doesn't send it again. */
@@ -34,14 +35,17 @@ export function usePublishing() {
         ),
       );
     try {
-      let { mediaId } = upload;
-      if (!mediaId) {
-        mediaId = await send(photo, "post", (progress) =>
-          change({ progress }),
-        );
-        change({ mediaId, progress: 1 });
-      }
-      await verify(mediaId);
+      const mediaId = await preparePhoto({
+        mediaId: upload.mediaId,
+        verify,
+        upload: () => {
+          change({ mediaId: undefined, progress: 0 });
+          return send(photo, { purpose: "post" }, (progress) =>
+            change({ progress }),
+          );
+        },
+        onUploaded: (fresh) => change({ mediaId: fresh, progress: 1 }),
+      });
       await create({ mediaId, caption });
       discard(key);
     } catch (error) {
@@ -49,7 +53,7 @@ export function usePublishing() {
     }
   }
 
-  function publish(photo: ImagePickerAsset, caption: string) {
+  function publish(photo: Photo, caption: string) {
     const upload = { key: String(Date.now()), photo, caption, progress: 0 };
     setUploads((current) => [upload, ...current]);
     run(upload);

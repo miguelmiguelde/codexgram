@@ -1,10 +1,17 @@
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+  type UserIdentity,
+} from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
+import { photoExpired } from "./model/errors";
 import { areMutual } from "./model/follows";
+import { searchTerm } from "./model/search";
 import { getViewer, requireViewer } from "./model/viewer";
 import { profileView, viewsFor } from "./model/views";
-import { discard } from "./media";
+import { attach, discard } from "./media";
 
 const maxName = 32;
 const maxBio = 150;
@@ -17,9 +24,6 @@ const findByUsername = (ctx: QueryCtx, username: string) =>
       q.eq("usernameKey", username.toLowerCase()),
     )
     .unique();
-
-const searchText = (username: string, displayName: string) =>
-  `${username} ${displayName}`;
 
 const detailedView = v.object({
   ...profileView.fields,
@@ -41,45 +45,78 @@ async function detailed(ctx: QueryCtx, viewer: Doc<"profiles">, id: Id<"profiles
   };
 }
 
-/** Creates the member's profile on first sign-in. Safe to call every launch. */
-export const ensure = mutation({
+/** Shared by first-time setup and later edits. */
+async function checkNames(
+  ctx: QueryCtx,
+  input: { username: string; displayName: string },
+  viewerId?: Id<"profiles">,
+) {
+  const username = input.username.trim();
+  const displayName = input.displayName.trim();
+  if (!usernamePattern.test(username))
+    throw new ConvexError(
+      "Usernames use letters, numbers, dots or underscores.",
+    );
+  if (!displayName || displayName.length > maxName)
+    throw new ConvexError("Enter a display name of up to 32 characters.");
+  const holder = await findByUsername(ctx, username);
+  if (holder && holder._id !== viewerId)
+    throw new ConvexError("That username is already taken.");
+  return {
+    username,
+    usernameKey: username.toLowerCase(),
+    displayName,
+    searchText: `${username} ${displayName}`,
+  };
+}
+
+/**
+ * The picture from the signed login token, never one the phone claims to have.
+ * Needs `picture` in Clerk's `convex` token template (see README.md).
+ */
+function providerPicture({ pictureUrl }: UserIdentity) {
+  if (!pictureUrl || pictureUrl.length > 1000) return undefined;
+  try {
+    const { protocol, host } = new URL(pictureUrl);
+    return protocol === "https:" && host === "img.clerk.com"
+      ? pictureUrl
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What to ask a new member to confirm. Null for everyone else. */
+export const setup = query({
+  args: {},
+  returns: v.union(v.object({ picture: v.optional(v.string()) }), v.null()),
+  handler: async (ctx) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity || (await getViewer(ctx))) return null;
+    return { picture: providerPicture(identity) };
+  },
+});
+
+/**
+ * Creates the member's profile from what they confirmed. Until then nothing
+ * about them is visible to anyone. Repeating it changes nothing.
+ */
+export const create = mutation({
   args: {
-    username: v.optional(v.string()),
-    displayName: v.optional(v.string()),
-    imageUrl: v.optional(v.string()),
+    username: v.string(),
+    displayName: v.string(),
+    usePicture: v.boolean(),
   },
   returns: v.null(),
-  handler: async (ctx, args) => {
+  handler: async (ctx, { usePicture, ...names }) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new ConvexError("Sign in to continue.");
     if (await getViewer(ctx)) return null;
-
-    const displayName =
-      (args.displayName?.trim() || args.username?.trim() || "New member").slice(
-        0,
-        maxName,
-      );
-    // Split accents from their letters so "José" becomes "jose".
-    const base =
-      (args.username || displayName)
-        .normalize("NFD")
-        .replace(/[^\w.]+/g, "")
-        .toLowerCase()
-        .slice(0, 24) || "member";
-    let username = base;
-    while (await findByUsername(ctx, username))
-      username = base + Math.floor(1000 + Math.random() * 9000);
-
     await ctx.db.insert("profiles", {
+      ...(await checkNames(ctx, names)),
       tokenIdentifier: identity.tokenIdentifier,
-      username,
-      usernameKey: username,
-      displayName,
       bio: "",
-      searchText: searchText(username, displayName),
-      providerAvatar: args.imageUrl?.startsWith("https://img.clerk.com/")
-        ? args.imageUrl
-        : undefined,
+      providerAvatar: usePicture ? providerPicture(identity) : undefined,
       followerCount: 0,
       followingCount: 0,
       postCount: 0,
@@ -112,10 +149,10 @@ export const usernameAvailable = query({
   args: { username: v.string() },
   returns: v.boolean(),
   handler: async (ctx, { username }) => {
-    const viewer = await getViewer(ctx);
-    if (!viewer) return false;
+    // New members choose a username before they have a profile.
+    if (!(await ctx.auth.getUserIdentity())) return false;
     const holder = await findByUsername(ctx, username);
-    return !holder || holder._id === viewer._id;
+    return !holder || holder._id === (await getViewer(ctx))?._id;
   },
 });
 
@@ -129,39 +166,27 @@ export const update = mutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
-    const username = args.username.trim();
-    const displayName = args.displayName.trim();
+    const names = await checkNames(ctx, args, viewer._id);
     const bio = args.bio.trim();
-    if (!usernamePattern.test(username))
-      throw new ConvexError(
-        "Usernames use letters, numbers, dots or underscores.",
-      );
-    if (!displayName || displayName.length > maxName)
-      throw new ConvexError("Enter a display name of up to 32 characters.");
     if (bio.length > maxBio)
       throw new ConvexError("Keep your bio under 150 characters.");
-    const holder = await findByUsername(ctx, username);
-    if (holder && holder._id !== viewer._id)
-      throw new ConvexError("That username is already taken.");
 
     const avatar = args.avatarMediaId;
     if (avatar && avatar !== viewer.avatarMediaId) {
       const media = await ctx.db.get("media", avatar);
+      if (!media) throw photoExpired();
       if (
-        media?.ownerId !== viewer._id ||
+        media.ownerId !== viewer._id ||
         media.purpose !== "avatar" ||
         media.status !== "ready"
       )
         throw new ConvexError("That photo can’t be used.");
-      await ctx.db.patch("media", avatar, { status: "attached" });
+      await attach(ctx, avatar);
       if (viewer.avatarMediaId) await discard(ctx, viewer.avatarMediaId);
     }
     await ctx.db.patch("profiles", viewer._id, {
-      username,
-      usernameKey: username.toLowerCase(),
-      displayName,
+      ...names,
       bio,
-      searchText: searchText(username, displayName),
       avatarMediaId: avatar ?? viewer.avatarMediaId,
     });
     return null;
@@ -170,19 +195,21 @@ export const update = mutation({
 
 /** Accounts the member follows, most recently followed first. */
 export const following = query({
-  args: {},
-  returns: v.array(profileView),
-  handler: async (ctx) => {
+  args: { paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(profileView),
+  handler: async (ctx, { paginationOpts }) => {
     const viewer = await getViewer(ctx);
-    if (!viewer) return [];
-    const rows = await ctx.db
+    if (!viewer) return { page: [], isDone: true, continueCursor: "" };
+    const result = await ctx.db
       .query("follows")
       .withIndex("by_follower", (q) => q.eq("followerId", viewer._id))
       .order("desc")
-      .take(100);
+      .paginate(paginationOpts);
     const { profile } = viewsFor(ctx, viewer._id);
-    const people = await Promise.all(rows.map((row) => profile(row.followingId)));
-    return people.filter((person) => person !== null);
+    const people = await Promise.all(
+      result.page.map((row) => profile(row.followingId)),
+    );
+    return { ...result, page: people.filter((person) => person !== null) };
   },
 });
 
@@ -207,7 +234,9 @@ export const search = query({
   handler: async (ctx, args) => {
     const viewer = await getViewer(ctx);
     if (!viewer) return [];
-    const term = args.term.trim().replace(/^@/, "");
+    const term = searchTerm(args.term);
+    // Only punctuation or emoji, which no name can match.
+    if (!term && args.term.trim().replace(/^@/, "")) return [];
     const rows = term
       ? await ctx.db
           .query("profiles")

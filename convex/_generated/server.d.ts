@@ -34,6 +34,7 @@ type Env = {
   readonly CLOUDINARY_API_KEY: string | undefined;
   readonly CLOUDINARY_API_SECRET: string | undefined;
   readonly CLOUDINARY_CLOUD_NAME: string | undefined;
+  readonly PHOTO_UPLOADS_PAUSED: string | undefined;
 };
 
 /**

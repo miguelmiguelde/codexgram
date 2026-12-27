@@ -1,11 +1,11 @@
-import { showError } from "@/errors";
-import { useQuery } from "convex/react";
+import { showError } from "@/show-error";
+import { pickPhoto, type Photo } from "@/photos/picker";
+import { useSessionState } from "@/session/ConvexSession";
+import { useConvexConnectionState, useQuery } from "convex/react";
 import { Image } from "expo-image";
-import * as ImagePicker from "expo-image-picker";
 import { SymbolView } from "expo-symbols";
 import { useState } from "react";
 import {
-  Alert,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
@@ -20,6 +20,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Avatar } from "@/feed/ProfileRow";
+import { usernameProblem } from "./names";
 import { api } from "../../convex/_generated/api";
 
 export type Details = {
@@ -31,10 +32,9 @@ export type Details = {
 
 type Props = {
   profile: Details;
-  onSave: (
-    profile: Details,
-    photo?: ImagePicker.ImagePickerAsset,
-  ) => Promise<void>;
+  /** One chosen just before Android closed the app. */
+  recovered?: Photo;
+  onSave: (profile: Details, photo?: Photo) => Promise<void>;
   onClose: () => void;
 };
 
@@ -69,32 +69,30 @@ const green = "#008a25";
 const red = "#bb203b";
 const bioLimit = 150;
 
-export function EditProfile({ profile, onSave, onClose }: Props) {
+export function EditProfile({ profile, recovered, onSave, onClose }: Props) {
   const { width } = useWindowDimensions();
   const { top, bottom } = useSafeAreaInsets();
   const s = Math.min(width, 500) / 426;
   const [draft, setDraft] = useState(profile);
-  const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset>();
+  const [chosen, setPhoto] = useState<Photo>();
+  const photo = chosen ?? recovered;
+  const { userId } = useSessionState();
+  const online = useConvexConnectionState().isWebSocketConnected;
   const [busy, setBusy] = useState(false);
   const [focus, setFocus] = useState<keyof Details>();
   const name = draft.name.trim();
   const username = draft.username.trim().replace(/^@/, "");
-  const wellFormed = /^[\w.]+$/.test(username);
   const available = useQuery(
     api.profiles.usernameAvailable,
-    wellFormed ? { username } : "skip",
+    usernameProblem(username) ? "skip" : { username },
   );
-  const error = !username
-    ? "Enter a username."
-    : !wellFormed
-      ? "Use letters, numbers, dots or underscores."
-      : available === false
-        ? "Username already taken"
-        : "";
+  const error = usernameProblem(username, available);
   const valid =
-    !!name && !!available && !busy && draft.bio.length <= bioLimit;
+    !!name && !!available && !busy && online && draft.bio.length <= bioLimit;
 
+  // Saving can’t be taken back, so nothing changes or closes until it ends.
   async function save() {
+    Keyboard.dismiss();
     setBusy(true);
     try {
       await onSave({ ...draft, name, username, bio: draft.bio.trim() }, photo);
@@ -106,23 +104,15 @@ export function EditProfile({ profile, onSave, onClose }: Props) {
 
   async function choosePhoto() {
     Keyboard.dismiss();
-    try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images"],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.9,
-      });
-      if (!result.canceled) {
-        setPhoto(result.assets[0]);
-      }
-    } catch {
-      Alert.alert("Couldn’t open your photos", "Please try again.");
-    }
+    if (!userId) return;
+    const picked = await pickPhoto({ kind: "avatar", userId });
+    if (picked) setPhoto(picked);
   }
 
   return (
-    <Modal animationType="slide" onRequestClose={onClose}>
+    <Modal animationType="slide" onRequestClose={() => {
+        if (!busy) onClose();
+      }}>
       {/* On iOS the scroll view makes room for the keyboard itself. */}
       <KeyboardAvoidingView
         behavior="padding"
@@ -139,7 +129,9 @@ export function EditProfile({ profile, onSave, onClose }: Props) {
             testID="cancel-edit"
             accessibilityLabel="Cancel editing"
             accessibilityRole="button"
-            style={styles.back}
+            accessibilityState={{ disabled: busy }}
+            disabled={busy}
+            style={[styles.back, busy && { opacity: 0.35 }]}
             onPress={onClose}
           >
             <SymbolView
@@ -177,6 +169,7 @@ export function EditProfile({ profile, onSave, onClose }: Props) {
             accessibilityRole="button"
             accessibilityLabel="Change photo"
             testID="change-photo"
+            disabled={busy}
             onPress={choosePhoto}
             style={{
               alignSelf: "center",
@@ -259,6 +252,7 @@ export function EditProfile({ profile, onSave, onClose }: Props) {
                   <TextInput
                     accessibilityLabel={label}
                     testID={`edit-${key}`}
+                    editable={!busy}
                     value={draft[key]}
                     onChangeText={(value) =>
                       setDraft((current) => ({ ...current, [key]: value }))
@@ -347,6 +341,21 @@ export function EditProfile({ profile, onSave, onClose }: Props) {
               </View>
             );
           })}
+          {!online && (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={{
+                fontSize: 14.5 * s,
+                color: muted,
+                textAlign: "center",
+                marginBottom: 10 * s,
+              }}
+            >
+              {busy
+                ? "You’re offline. This will finish once you’re connected."
+                : "Connect to the internet to save."}
+            </Text>
+          )}
           <Pressable
             testID="save-profile"
             accessibilityRole="button"

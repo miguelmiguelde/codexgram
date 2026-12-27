@@ -7,6 +7,7 @@ import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 
+const firstPage = { numItems: 20, cursor: null };
 const modules = import.meta.glob("./**/*.ts");
 
 beforeEach(() => void vi.useFakeTimers());
@@ -22,7 +23,11 @@ async function setup() {
       subject: name,
       tokenIdentifier: `test|${name}`,
     });
-    await as.mutation(api.profiles.ensure, { username: name });
+    await as.mutation(api.profiles.create, {
+      username: name,
+      displayName: name,
+      usePicture: false,
+    });
     const { id } = (await as.query(api.profiles.me))!;
     return {
       as,
@@ -33,7 +38,9 @@ async function setup() {
         vi.advanceTimersByTime(5);
         return as.mutation(api.messages.send, { to, text, clientId });
       },
-      inbox: () => as.query(api.messages.inbox),
+      inbox: async () =>
+        (await as.query(api.messages.inbox, { paginationOpts: firstPage }))
+          .page,
       thread: (profileId: string) =>
         as.query(api.messages.thread, { profileId }),
       list: (profileId: string, numItems = 20, cursor: string | null = null) =>
@@ -41,8 +48,8 @@ async function setup() {
           profileId,
           paginationOpts: { numItems, cursor },
         }),
-      read: (profileId: Id<"profiles">) =>
-        as.mutation(api.messages.markRead, { profileId }),
+      read: (profileId: Id<"profiles">, through: Id<"messages">) =>
+        as.mutation(api.messages.markRead, { profileId, through }),
     };
   }
   const [ana, ben, cat] = [
@@ -103,14 +110,14 @@ test("only mutual followers can send, and history stays readable", async () => {
 test("unread counts are private and clear when read", async () => {
   const { ana, ben } = await setup();
   await ana.send(ben.id, "one");
-  await ana.send(ben.id, "two");
+  const two = await ana.send(ben.id, "two");
   expect(await ben.inbox()).toMatchObject([
     { text: "two", outgoing: false, unread: 2, person: { username: "ana" } },
   ]);
   expect(await ana.inbox()).toMatchObject([{ outgoing: true, unread: 0 }]);
   expect((await ben.thread(ana.id))?.unread).toBe(2);
   const before = await ana.thread(ben.id);
-  await ben.read(ana.id);
+  await ben.read(ana.id, two);
   expect((await ben.inbox())[0].unread).toBe(0);
   expect(await ana.thread(ben.id)).toEqual(before);
 });
@@ -141,8 +148,10 @@ test("online status is only for mutual followers, and can't be faked", async () 
 test("contacts are the people who follow back", async () => {
   const { ana, ben, cat } = await setup();
   await ana.follow(cat.id);
-  const contacts = await ana.as.query(api.messages.contacts);
-  expect(contacts.map((person) => person.id)).toEqual([ben.id]);
+  const contacts = await ana.as.query(api.messages.contacts, {
+    paginationOpts: firstPage,
+  });
+  expect(contacts.page.map((person) => person.id)).toEqual([ben.id]);
 });
 
 test("nobody else can reach a conversation", async () => {
@@ -153,7 +162,8 @@ test("nobody else can reach a conversation", async () => {
     expect((await cat.thread(other.id))?.unread).toBe(0);
   }
   expect(await cat.inbox()).toEqual([]);
-  expect(await t.query(api.messages.inbox)).toEqual([]);
+  const inbox = await t.query(api.messages.inbox, { paginationOpts: firstPage });
+  expect(inbox.page).toEqual([]);
   expect(await t.query(api.messages.thread, { profileId: ana.id })).toBeNull();
   await expect(
     t.mutation(api.messages.send, { to: ana.id, text: "x", clientId: "x" }),
@@ -219,16 +229,21 @@ afterEach(() => void vi.unstubAllGlobals());
 
 type Member = Awaited<ReturnType<typeof setup>>["ana"];
 
-async function authorize(who: Member, files: Set<string>) {
+async function authorize(
+  who: Member,
+  to: Id<"profiles">,
+  files: Set<string>,
+) {
   const { mediaId, fields } = await who.as.mutation(api.media.authorizeUpload, {
     purpose: "message",
+    to,
   });
   files.add(fields.public_id);
   return mediaId;
 }
 
-async function upload(who: Member, files: Set<string>) {
-  const mediaId = await authorize(who, files);
+async function upload(who: Member, to: Id<"profiles">, files: Set<string>) {
+  const mediaId = await authorize(who, to, files);
   await who.as.action(api.media.verify, { mediaId });
   return mediaId;
 }
@@ -244,14 +259,14 @@ const sendPhoto = (
 test("photos arrive with an optional caption, and once when retried", async () => {
   const { files } = fakeCloudinary();
   const { ana, ben } = await setup();
-  const mediaId = await upload(ana, files);
+  const mediaId = await upload(ana, ben.id, files);
   const id = await sendPhoto(ana, ben.id, mediaId);
   expect(await sendPhoto(ana, ben.id, mediaId)).toBe(id);
   expect((await ben.list(ana.id)).page).toMatchObject([
     { id, text: "", photo: { ratio: 1.5 }, outgoing: false },
   ]);
   expect(await ben.inbox()).toMatchObject([{ photo: true, unread: 1 }]);
-  await sendPhoto(ana, ben.id, await upload(ana, files), " Look ", "second");
+  await sendPhoto(ana, ben.id, await upload(ana, ben.id, files), " Look ", "second");
   expect(texts(await ben.list(ana.id))).toEqual(["Look", ""]);
   await expect(ana.send(ben.id, " ")).rejects.toThrow("Write a message");
 });
@@ -259,7 +274,7 @@ test("photos arrive with an optional caption, and once when retried", async () =
 test("only the two members can open a photo or its thumbnail", async () => {
   const { files } = fakeCloudinary();
   const { t, ana, ben, cat } = await setup();
-  const id = await sendPhoto(ana, ben.id, await upload(ana, files));
+  const id = await sendPhoto(ana, ben.id, await upload(ana, ben.id, files));
   // Being friends with a member, or in another chat with them, isn't enough.
   await cat.follow(ana.id);
   await ana.follow(cat.id);
@@ -287,7 +302,7 @@ test("only the two members can open a photo or its thumbnail", async () => {
 test("no Cloudinary link reaches a phone, and the uploader's stops working", async () => {
   const { files } = fakeCloudinary();
   const { ana, ben } = await setup();
-  const mediaId = await upload(ana, files);
+  const mediaId = await upload(ana, ben.id, files);
   expect([...files]).toEqual([`codexgram/chat/${mediaId}`]);
   const id = await sendPhoto(ana, ben.id, mediaId, "hi");
   const seen = [
@@ -306,11 +321,11 @@ test("a photo must be the sender's own, verified, unused and meant for chat", as
   const { ana, ben } = await setup();
   const refused = (who: Member, to: Id<"profiles">, id: Id<"media">, key: string) =>
     expect(sendPhoto(who, to, id, "", key)).rejects.toThrow("can’t be used");
-  await refused(ana, ben.id, await authorize(ana, files), "unverified");
-  const mediaId = await upload(ana, files);
+  await refused(ana, ben.id, await authorize(ana, ben.id, files), "unverified");
+  const mediaId = await upload(ana, ben.id, files);
   await refused(ben, ana.id, mediaId, "not mine");
   await expect(
-    ben.as.action(api.media.verify, { mediaId: await authorize(ana, files) }),
+    ben.as.action(api.media.verify, { mediaId: await authorize(ana, ben.id, files) }),
   ).rejects.toThrow("can’t be used");
   await sendPhoto(ana, ben.id, mediaId);
   await refused(ana, ben.id, mediaId, "used twice");
@@ -320,7 +335,7 @@ test("a photo must be the sender's own, verified, unused and meant for chat", as
   await ana.as.action(api.media.verify, { mediaId: post.mediaId });
   await refused(ana, ben.id, post.mediaId, "a post's");
   // The other way round would publish a private photo.
-  const secret = await upload(ana, files);
+  const secret = await upload(ana, ben.id, files);
   await expect(
     ana.as.mutation(api.posts.create, { mediaId: secret, caption: "" }),
   ).rejects.toThrow();
@@ -337,12 +352,13 @@ test("a photo must be the sender's own, verified, unused and meant for chat", as
 test("verifying again after an interruption finds the moved photo", async () => {
   const { files } = fakeCloudinary();
   const { ana, ben } = await setup();
-  const mediaId = await authorize(ana, files);
+  const mediaId = await authorize(ana, ben.id, files);
   files.clear();
   await expect(ana.as.action(api.media.verify, { mediaId })).rejects.toThrow(
     "didn’t finish uploading",
   );
   files.add(`codexgram/chat/${mediaId}`);
+  vi.advanceTimersByTime(3000);
   await ana.as.action(api.media.verify, { mediaId });
   await sendPhoto(ana, ben.id, mediaId);
   expect((await ben.list(ana.id)).page).toHaveLength(1);
@@ -351,10 +367,10 @@ test("verifying again after an interruption finds the moved photo", async () => 
 test("unsent photos are deleted after a day, and sent ones are kept", async () => {
   const { files } = fakeCloudinary();
   const { t, ana, ben } = await setup();
-  const sent = await upload(ana, files);
+  const sent = await upload(ana, ben.id, files);
   await sendPhoto(ana, ben.id, sent);
-  await upload(ana, files);
-  await authorize(ana, files);
+  await upload(ana, ben.id, files);
+  await authorize(ana, ben.id, files);
   await t.finishAllScheduledFunctions(vi.runAllTimers);
   expect([...files]).toEqual([`codexgram/chat/${sent}`]);
 });

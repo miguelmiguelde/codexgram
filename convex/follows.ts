@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import { mutation } from "./_generated/server";
-import { limit } from "./model/limits";
+import { limit, maxFollowing } from "./model/limits";
 import { requireViewer } from "./model/viewer";
 
 /** Sets the desired state, so a retried request can't flip it back. */
@@ -18,6 +18,10 @@ export const set = mutation({
       )
       .unique();
     if (following === (existing !== null)) return null;
+    if (following && viewer.followingCount >= maxFollowing)
+      throw new ConvexError(
+        `You can follow up to ${maxFollowing.toLocaleString("en-US")} people.`,
+      );
     await limit(ctx, "follow", viewer._id);
 
     const person = await ctx.db.get("profiles", profileId);

@@ -2,7 +2,7 @@ import { Presence } from "@convex-dev/presence";
 import { v } from "convex/values";
 import { components } from "./_generated/api";
 import { mutation, query } from "./_generated/server";
-import { requireViewer } from "./model/viewer";
+import { getViewer, requireViewer } from "./model/viewer";
 
 export const presence = new Presence(components.presence);
 
@@ -30,13 +30,37 @@ export const heartbeat = mutation({
   },
 });
 
+/**
+ * Only ever the caller's own room, whatever token is sent. Who else is online
+ * comes from `messages.inbox`, which checks that both follow each other.
+ */
 export const list = query({
   args: { roomToken: v.string() },
-  handler: (ctx, { roomToken }) => presence.list(ctx, roomToken),
+  returns: v.array(
+    v.object({
+      userId: v.string(),
+      online: v.boolean(),
+      lastDisconnected: v.number(),
+    }),
+  ),
+  handler: async (ctx) => {
+    const viewer = await getViewer(ctx);
+    if (!viewer) return [];
+    const rows = await presence.listRoom(ctx, viewer._id);
+    return rows.map(({ userId, online, lastDisconnected }) => ({
+      userId,
+      online,
+      lastDisconnected,
+    }));
+  },
 });
 
 /** Sent without a login as the app closes. The token is the permission. */
 export const disconnect = mutation({
   args: { sessionToken: v.string() },
-  handler: (ctx, { sessionToken }) => presence.disconnect(ctx, sessionToken),
+  returns: v.null(),
+  handler: async (ctx, { sessionToken }) => {
+    await presence.disconnect(ctx, sessionToken);
+    return null;
+  },
 });

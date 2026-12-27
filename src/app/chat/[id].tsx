@@ -1,18 +1,20 @@
 import { Bubble, type BubbleMessage } from "@/chat/Bubble";
-import { pickPhoto, takePhoto } from "@/chat/choose-photo";
-import { useOutbox, type Outgoing } from "@/chat/Outbox";
-import { dayLabel, daysBetween } from "@/chat/time";
+import { useOutbox } from "@/chat/Outbox";
+import type { Outgoing } from "@/chat/outbox-queue";
+import { dayAbove, mergeMessages, newestSeen } from "@/chat/timeline";
 import { useFeedSession } from "@/feed/FeedSession";
 import { openProfile } from "@/feed/open-profile";
 import { Avatar } from "@/feed/ProfileRow";
 import { useNow } from "@/feed/time-ago";
+import { pickPhoto, takePhoto, type Photo } from "@/photos/picker";
+import { routeId } from "@/route-id";
+import { useSessionState } from "@/session/ConvexSession";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { Image } from "expo-image";
-import type { ImagePickerAsset } from "expo-image-picker";
 import { router, useIsFocused, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SymbolView } from "expo-symbols";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -27,31 +29,66 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  type ListViewToken,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 
+/** A message in the list, with its ID once delivered. */
+type Row = BubbleMessage & { id?: Id<"messages"> };
+
 /** `id` is the other member's profile. */
-export default function Chat() {
-  const { id } = useLocalSearchParams<{ id: string }>();
-  const { viewer } = useFeedSession();
-  const thread = useQuery(api.messages.thread, { profileId: id });
+export default function ChatScreen() {
+  const id = routeId(useLocalSearchParams().id);
+  return <Chat key={id} id={id} />;
+}
+
+function Chat({ id }: { id: string | null }) {
+  const { viewer, recovered, takeRecovered } = useFeedSession();
+  const { userId } = useSessionState();
+  const found = useQuery(
+    api.messages.thread,
+    id ? { profileId: id } : "skip",
+  );
+  const thread = id ? found : null;
   const history = usePaginatedQuery(
     api.messages.list,
-    { profileId: id },
+    id ? { profileId: id } : "skip",
     { initialNumItems: 30 },
   );
   const { items, sentPhotos, send, retry, discard } = useOutbox();
   const { width } = useWindowDimensions();
   const s = Math.max(0.87, Math.min(width / 426, 1.12));
   const now = useNow();
-  const list = useRef<FlatList<BubbleMessage>>(null);
+  const list = useRef<FlatList<Row>>(null);
   const [draft, setDraft] = useState("");
-  const [photo, setPhoto] = useState<ImagePickerAsset>();
+  const [chosen, setChosen] = useState<Photo>();
+  // Android may have closed the app while the member was choosing this one.
+  const photo =
+    chosen ??
+    (recovered?.purpose.kind === "chat" && recovered.purpose.to === id
+      ? recovered.photo
+      : undefined);
+  function setPhoto(next?: Photo) {
+    setChosen(next);
+    takeRecovered();
+  }
   const disabled = !draft.trim() && !photo;
   const person = thread?.person;
-  useMarkRead(person?.id, thread?.unread ?? 0);
+  const [seen, setSeen] = useState<Row>();
+  // Lists don't allow this to change while mounted.
+  const onViewable = useCallback(
+    ({ viewableItems }: { viewableItems: ListViewToken[] }) =>
+      setSeen((previous) =>
+        newestSeen(
+          viewableItems.map(({ item }) => item as Row),
+          previous,
+        ),
+      ),
+    [],
+  );
+  useMarkRead(person?.id, seen?.id, thread?.unread ?? 0);
 
   function showFailed(item: Outgoing) {
     Alert.alert("Message not sent", item.error, [
@@ -61,15 +98,14 @@ export default function Chat() {
         style: "destructive",
         onPress: () => discard(item.clientId),
       },
-      { text: "Try again", onPress: () => retry(item) },
+      { text: "Try again", onPress: () => retry(item.clientId) },
     ]);
   }
 
   // Newest first keeps the last bubble anchored above the keyboard.
-  const delivered = new Set(history.results.map((row) => row.clientId));
-  const messages: BubbleMessage[] = [
-    ...items
-      .filter((item) => item.to === id && !delivered.has(item.clientId))
+  const messages = mergeMessages<Row>(
+    items
+      .filter((item) => item.to === id)
       .map((item) => ({
         key: item.clientId,
         outgoing: true,
@@ -85,7 +121,7 @@ export default function Chat() {
         onOpenPhoto: () => openPhoto({ client: item.clientId }),
       })),
     // The same key as while sending, so the bubble doesn't remount.
-    ...history.results.map((row) => ({
+    history.results.map((row) => ({
       ...row,
       key: row.clientId ?? row.id,
       photo: row.photo && {
@@ -95,20 +131,12 @@ export default function Chat() {
       },
       onOpenPhoto: () => openPhoto({ message: row.id, client: row.clientId }),
     })),
-  ];
-
-  function dayAbove(index: number) {
-    const { createdAt } = messages[index];
-    const older = messages[index + 1];
-    const startsDay = older
-      ? daysBetween(older.createdAt, createdAt) > 0
-      : history.status === "Exhausted";
-    return startsDay ? dayLabel(createdAt, now) : undefined;
-  }
+  );
 
   async function attach(choose: typeof pickPhoto) {
-    const chosen = await choose();
-    if (chosen) setPhoto(chosen);
+    if (!person || !userId) return;
+    const picked = await choose({ kind: "chat", to: person.id, userId });
+    if (picked) setPhoto(picked);
   }
 
   function showSources() {
@@ -127,7 +155,7 @@ export default function Chat() {
 
   function submit() {
     if (disabled || !person) return;
-    send(person.id, draft.trim(), photo);
+    send(person.id, draft.trim(), photo, history.results[0]?.createdAt);
     setDraft("");
     setPhoto(undefined);
     list.current?.scrollToOffset({ offset: 0, animated: true });
@@ -196,10 +224,17 @@ export default function Chat() {
                 <Bubble
                   message={item}
                   sender={item.outgoing ? viewer : person}
-                  day={dayAbove(index)}
+                  day={dayAbove(
+                    messages,
+                    index,
+                    now,
+                    history.status === "Exhausted",
+                  )}
                   scale={s}
                 />
               )}
+              onViewableItemsChanged={onViewable}
+              viewabilityConfig={viewability}
               onEndReached={() => {
                 if (history.status === "CanLoadMore") history.loadMore(30);
               }}
@@ -384,9 +419,16 @@ function openPhoto(params: { message?: string; client?: string }) {
   router.navigate({ pathname: "/chat-photo", params });
 }
 
-/** Clears the unread count while the chat is actually being looked at. */
+// Fully on screen, or filling much of it if it's taller than that.
+const viewability = { viewAreaCoveragePercentThreshold: 25 };
+
+/**
+ * Tells the server the newest message that was on screen while the chat was
+ * actually being looked at. Anything newer stays unread.
+ */
 function useMarkRead(
   profileId: Id<"profiles"> | undefined,
+  through: Id<"messages"> | undefined,
   unread: number,
 ) {
   const markRead = useMutation(api.messages.markRead);
@@ -400,9 +442,9 @@ function useMarkRead(
   }, []);
   useEffect(() => {
     // Nothing to tell anyone if this fails: the next message tries again.
-    if (profileId && unread && focused && active)
-      markRead({ profileId }).catch(() => {});
-  }, [profileId, unread, focused, active, markRead]);
+    if (profileId && through && unread && focused && active)
+      markRead({ profileId, through }).catch(() => {});
+  }, [profileId, through, unread, focused, active, markRead]);
 }
 
 const centered = { alignItems: "center", justifyContent: "center" } as const;

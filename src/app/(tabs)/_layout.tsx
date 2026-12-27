@@ -10,8 +10,7 @@ const selected = "#5954ff";
 const inactive = "#1c1b29";
 
 export default function FeedTabs() {
-  const inbox = useQuery(api.messages.inbox);
-  const unread = inbox?.reduce((total, row) => total + row.unread, 0) ?? 0;
+  const unread = useQuery(api.messages.unreadTotal) ?? 0;
   return (
     <>
       <StatusBar style="dark" />

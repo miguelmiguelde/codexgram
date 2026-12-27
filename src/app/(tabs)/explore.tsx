@@ -1,7 +1,8 @@
-import { usePaginatedQuery, useQuery } from "convex/react";
+import { usePaginatedQuery } from "convex/react";
 import { Image } from "expo-image";
 import { Suggestions } from "@/explore/Suggestions";
 import { PhotoCard } from "@/explore/PhotoCard";
+import { usePeopleSearch } from "@/explore/use-people-search";
 import { SymbolView } from "expo-symbols";
 import { useFeedSession } from "@/feed/FeedSession";
 import { useState, useRef } from "react";
@@ -28,13 +29,7 @@ export default function Explore() {
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
-  const found = useQuery(
-    api.profiles.search,
-    searching ? { term: query } : "skip",
-  );
-  // Keep the last matches on screen while the next keystroke loads.
-  const [people, setPeople] = useState(found);
-  if (found && found !== people) setPeople(found);
+  const { people, failed, retry } = usePeopleSearch(query, searching);
 
   function cancelSearch() {
     Keyboard.dismiss();
@@ -101,6 +96,7 @@ export default function Explore() {
               testID="explore-search"
               style={styles.input}
               value={query}
+              maxLength={100}
               placeholder="Search usernames or display names"
               placeholderTextColor="#606475"
               autoCorrect={false}
@@ -146,7 +142,7 @@ export default function Explore() {
       {searching ? (
         <FlatList
           key="people"
-          data={people}
+          data={failed ? [] : people}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           contentContainerStyle={styles.results}
@@ -159,7 +155,22 @@ export default function Explore() {
             />
           )}
           ListEmptyComponent={
-            people ? (
+            failed ? (
+              <>
+                <Text accessibilityLiveRegion="polite" style={styles.empty}>
+                  Couldn’t search right now.
+                </Text>
+                <Pressable
+                  testID="retry-search"
+                  accessibilityRole="button"
+                  hitSlop={10}
+                  onPress={retry}
+                  style={{ alignSelf: "center", marginTop: 12 }}
+                >
+                  <Text style={styles.cancel}>Try again</Text>
+                </Pressable>
+              </>
+            ) : people ? (
               <Text accessibilityLiveRegion="polite" style={styles.empty}>
                 No people found. Try another name.
               </Text>

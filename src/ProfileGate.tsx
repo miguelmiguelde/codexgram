@@ -1,6 +1,6 @@
 import { useAuth, useUser } from "@clerk/expo";
-import { useConvexAuth, useMutation, useQuery } from "convex/react";
-import { useCallback, useEffect, useState } from "react";
+import { useConvexAuth, useQuery } from "convex/react";
+import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -9,65 +9,69 @@ import {
   View,
 } from "react-native";
 import { api } from "../convex/_generated/api";
-import { errorMessage } from "./errors";
+import { SetUpProfile } from "./account/SetUpProfile";
+import { useSessionState } from "./session/ConvexSession";
 
 /**
- * Covers the app until the member's profile is loaded, creating it on first
+ * Covers the app until the member's profile is loaded, or created on first
  * sign-in. The navigator stays mounted underneath so its state survives.
  */
 export function ProfileGate() {
   const { isSignedIn } = useAuth();
+  const { user } = useUser();
+  const { isAuthenticated } = useConvexAuth();
   const me = useQuery(api.profiles.me);
-  return isSignedIn && !me ? <Preparing /> : null;
+  const setup = useQuery(
+    api.profiles.setup,
+    isAuthenticated && me === null ? {} : "skip",
+  );
+  if (!isSignedIn || me) return null;
+  return setup && user ? (
+    <SetUpProfile
+      username={user.username || user.firstName}
+      displayName={user.fullName}
+      picture={setup.picture}
+    />
+  ) : (
+    <Preparing />
+  );
 }
 
 function Preparing() {
   const { signOut } = useAuth();
-  const { user } = useUser();
-  const { isAuthenticated } = useConvexAuth();
-  const ensure = useMutation(api.profiles.ensure);
-  const [error, setError] = useState<string>();
+  const { problem, retry } = useSessionState();
   const [slow, setSlow] = useState(false);
-
-  const prepare = useCallback(() => {
-    ensure({
-      username: user?.username || user?.firstName || undefined,
-      displayName: user?.fullName || undefined,
-      imageUrl: user?.imageUrl,
-    }).catch((failure) => setError(errorMessage(failure)));
-  }, [ensure, user]);
-
-  useEffect(() => {
-    if (isAuthenticated) prepare();
-  }, [isAuthenticated, prepare]);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const timer = setTimeout(() => setSlow(true), 8000);
     return () => clearTimeout(timer);
-  }, []);
+  }, [attempt]);
 
   return (
     <View style={styles.page}>
-      {error || slow ? (
+      {problem === "failed" || slow ? (
         <>
           <Text accessibilityRole="header" style={styles.title}>
             Couldn’t load your account
           </Text>
           <Text style={styles.detail}>
-            {error ?? "Check your connection. We’ll keep trying."}
+            {problem === "failed"
+              ? "Your sign-in wasn’t accepted. Try again, or sign out and back in."
+              : "Check your connection. We’ll keep trying."}
           </Text>
-          {error && (
-            <Pressable
-              accessibilityRole="button"
-              hitSlop={10}
-              onPress={() => {
-                setError(undefined);
-                prepare();
-              }}
-            >
-              <Text style={styles.link}>Try again</Text>
-            </Pressable>
-          )}
+          <Pressable
+            testID="retry-account"
+            accessibilityRole="button"
+            hitSlop={10}
+            onPress={() => {
+              setSlow(false);
+              setAttempt((count) => count + 1);
+              retry();
+            }}
+          >
+            <Text style={styles.link}>Try again</Text>
+          </Pressable>
           <Pressable
             accessibilityRole="button"
             hitSlop={10}

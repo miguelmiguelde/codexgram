@@ -1,5 +1,5 @@
 import type { Likeable } from "./Likes";
-import { Image } from "expo-image";
+import { MemberPhoto } from "@/photos/MemberPhoto";
 import { router } from "expo-router";
 import { PhotoGestures } from "./PhotoGestures";
 import type { Post } from "./posts";
@@ -24,7 +24,7 @@ export function PostPhoto({ post, scale }: Props) {
         aspectRatio: post.ratio,
       }}
     >
-      <Image
+      <MemberPhoto
         source={post.photo}
         style={{ flex: 1, borderRadius: 14 * (scale ?? 1) }}
       />

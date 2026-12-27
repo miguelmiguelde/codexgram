@@ -1,4 +1,5 @@
 import { useFeedSession } from "@/feed/FeedSession";
+import { useIsFocused } from "expo-router";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text } from "react-native";
 import { EditProfile } from "./EditProfile";
@@ -8,8 +9,18 @@ const ink = "#101017";
 
 export function EditProfileButton() {
   const s = useProfileScale();
-  const { me, saveProfile } = useFeedSession();
+  const { me, saveProfile, recovered, takeRecovered } = useFeedSession();
   const [editing, setEditing] = useState(false);
+  // Another profile screen may be mounted underneath.
+  const focused = useIsFocused();
+  const photo =
+    focused && recovered?.purpose.kind === "avatar"
+      ? recovered.photo
+      : undefined;
+  function close() {
+    setEditing(false);
+    takeRecovered();
+  }
   return (
     <>
       <Pressable
@@ -30,7 +41,7 @@ export function EditProfileButton() {
           Edit Profile
         </Text>
       </Pressable>
-      {editing && me && (
+      {(editing || photo) && me && (
         <EditProfile
           profile={{
             name: me.displayName,
@@ -38,10 +49,11 @@ export function EditProfileButton() {
             bio: me.bio,
             avatar: me.avatar,
           }}
-          onClose={() => setEditing(false)}
-          onSave={async (value, photo) => {
-            await saveProfile(value, photo);
-            setEditing(false);
+          recovered={photo}
+          onClose={close}
+          onSave={async (value, picture) => {
+            await saveProfile(value, picture);
+            close();
           }}
         />
       )}

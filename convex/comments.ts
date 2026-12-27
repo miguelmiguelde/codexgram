@@ -1,12 +1,22 @@
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+} from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { mutation, query, type MutationCtx } from "./_generated/server";
+import {
+  mutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 import { limit } from "./model/limits";
 import { getViewer, requireViewer } from "./model/viewer";
 import { profileView, viewsFor } from "./model/views";
 
 const maxLength = 500;
-const maxRows = 500;
+const inlineReplies = 10;
+const nothing = { page: [], isDone: true, continueCursor: "" };
 
 function clean(value: string) {
   const text = value.trim();
@@ -24,40 +34,20 @@ async function requireOwn(ctx: MutationCtx, id: Id<"comments">) {
   return comment;
 }
 
-/** Oldest first, with each comment's replies directly after it. */
-export const list = query({
-  args: { postId: v.string() },
-  returns: v.array(
-    v.object({
-      id: v.id("comments"),
-      author: profileView,
-      text: v.string(),
-      createdAt: v.number(),
-      parentId: v.optional(v.id("comments")),
-    }),
-  ),
-  handler: async (ctx, args) => {
-    const viewer = await getViewer(ctx);
-    const postId = ctx.db.normalizeId("posts", args.postId);
-    if (!viewer || !postId) return [];
-    const rows = (
-      await ctx.db
-        .query("comments")
-        .withIndex("by_post", (q) => q.eq("postId", postId))
-        .order("desc")
-        .take(maxRows)
-    ).reverse();
+const commentView = v.object({
+  id: v.id("comments"),
+  author: profileView,
+  // Empty for a deleted comment that still has replies.
+  text: v.string(),
+  createdAt: v.number(),
+  parentId: v.optional(v.id("comments")),
+});
 
-    const replies = new Map<Id<"comments">, Doc<"comments">[]>();
-    for (const row of rows)
-      if (row.parentId)
-        replies.set(row.parentId, [...(replies.get(row.parentId) ?? []), row]);
-    const { profile } = viewsFor(ctx, viewer._id);
-    const ordered = rows
-      .filter((row) => !row.parentId)
-      .flatMap((row) => [row, ...(replies.get(row._id) ?? [])]);
+function commentsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
+  const { profile } = viewsFor(ctx, viewerId);
+  return async (rows: Doc<"comments">[]) => {
     const views = await Promise.all(
-      ordered.map(async (row) => {
+      rows.map(async (row) => {
         const author = await profile(row.authorId);
         return (
           author && {
@@ -71,6 +61,73 @@ export const list = query({
       }),
     );
     return views.filter((view) => view !== null);
+  };
+}
+
+/**
+ * Comments without a parent, newest first, each with its latest replies. The
+ * phone shows both oldest first and loads earlier ones on request, so a new
+ * comment is always on screen however long the thread is.
+ */
+export const list = query({
+  args: { postId: v.string(), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(
+    v.object({
+      ...commentView.fields,
+      replies: v.array(commentView),
+      // There are more replies before these. `replies` pages through them all.
+      hasEarlier: v.boolean(),
+    }),
+  ),
+  handler: async (ctx, { paginationOpts, ...args }) => {
+    const viewer = await getViewer(ctx);
+    const postId = ctx.db.normalizeId("posts", args.postId);
+    // A deleted post's comments are still being cleaned up for a moment.
+    if (!viewer || !postId || !(await ctx.db.get("posts", postId)))
+      return nothing;
+    const result = await ctx.db
+      .query("comments")
+      .withIndex("by_thread", (q) =>
+        q.eq("postId", postId).eq("parentId", undefined),
+      )
+      .order("desc")
+      .paginate(paginationOpts);
+    const view = commentsFor(ctx, viewer._id);
+    const threads = await Promise.all(
+      result.page.map(async (row) => {
+        const [root] = await view([row]);
+        if (!root) return null;
+        const replies = await ctx.db
+          .query("comments")
+          .withIndex("by_parent", (q) => q.eq("parentId", row._id))
+          .order("desc")
+          .take(inlineReplies + 1);
+        return {
+          ...root,
+          replies: await view(replies.slice(0, inlineReplies)),
+          hasEarlier: replies.length > inlineReplies,
+        };
+      }),
+    );
+    return { ...result, page: threads.filter((thread) => thread !== null) };
+  },
+});
+
+/** All replies to one comment, newest first. */
+export const replies = query({
+  args: { parentId: v.id("comments"), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(commentView),
+  handler: async (ctx, { parentId, paginationOpts }) => {
+    const viewer = await getViewer(ctx);
+    const parent = await ctx.db.get("comments", parentId);
+    if (!viewer || !parent || !(await ctx.db.get("posts", parent.postId)))
+      return nothing;
+    const result = await ctx.db
+      .query("comments")
+      .withIndex("by_parent", (q) => q.eq("parentId", parentId))
+      .order("desc")
+      .paginate(paginationOpts);
+    return { ...result, page: await commentsFor(ctx, viewer._id)(result.page) };
   },
 });
 
@@ -113,6 +170,8 @@ export const edit = mutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const comment = await requireOwn(ctx, args.id);
+    if (!(await ctx.db.get("posts", comment.postId)))
+      throw new ConvexError("This post is no longer available.");
     await ctx.db.patch("comments", comment._id, { text: clean(args.text) });
     return null;
   },

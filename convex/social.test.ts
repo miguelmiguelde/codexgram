@@ -32,7 +32,11 @@ function setup() {
       subject: name,
       tokenIdentifier: `test|${name}`,
     });
-    await as.mutation(api.profiles.ensure, { username: name });
+    await as.mutation(api.profiles.create, {
+      username: name,
+      displayName: name,
+      usePicture: false,
+    });
     const { id } = (await as.query(api.profiles.me))!;
     async function upload(purpose: "post" | "avatar" = "post") {
       const { mediaId } = await as.mutation(api.media.authorizeUpload, {
@@ -93,12 +97,16 @@ test("signed-out callers can't read or write", async () => {
 test("sign-in creates one profile and usernames stay unique", async () => {
   const { t, join } = setup();
   const ana = await join("ana");
-  await ana.as.mutation(api.profiles.ensure, { username: "other" });
+  const again = { username: "other", displayName: "Other", usePicture: false };
+  await ana.as.mutation(api.profiles.create, again);
   expect((await ana.me()).username).toBe("ana");
 
   const twin = t.withIdentity({ subject: "2", tokenIdentifier: "test|2" });
-  await twin.mutation(api.profiles.ensure, { username: "ANA" });
-  expect((await twin.query(api.profiles.me))!.username).toMatch(/^ana\d{4}$/);
+  await expect(
+    twin.mutation(api.profiles.create, { ...again, username: "ANA" }),
+  ).rejects.toThrow("taken");
+  await twin.mutation(api.profiles.create, again);
+  expect((await twin.query(api.profiles.me))!.username).toBe("other");
   await expect(
     twin.mutation(api.profiles.update, {
       username: "Ana",
@@ -134,9 +142,7 @@ test("publishing needs a verified upload owned by the caller, once", async () =>
   expect((await ana.me()).posts).toBe(1);
   const post = await ana.get(first);
   expect(post.ratio).toBe(1.5);
-  expect(post.photo).toMatch(
-    /^https:\/\/res\.cloudinary\.com\/demo\/image\/authenticated\/s--[\w-]{8}--\//,
-  );
+  expect(post.photo).toBe(`/photos/${mediaId}/full`);
 });
 
 test("a missing upload can't be verified", async () => {
@@ -211,7 +217,15 @@ test("comments thread, and only their author can change them", async () => {
   const add = (who: typeof ana, text: string, replyTo?: Id<"comments">) =>
     who.as.mutation(api.comments.add, { postId, text, replyTo });
   const texts = async () =>
-    (await ana.as.query(api.comments.list, { postId })).map((row) => row.text);
+    (
+      await ana.as.query(api.comments.list, {
+        postId,
+        paginationOpts: firstPage,
+      })
+    ).page
+      .reverse()
+      .flatMap((row) => [row, ...row.replies.reverse()])
+      .map((row) => row.text);
 
   const first = await add(ben, "first");
   await add(ana, "second");
@@ -300,7 +314,7 @@ test("an avatar must be the member's own avatar upload", async () => {
   await expect(save(await ben.upload("avatar"))).rejects.toThrow("can’t");
   await expect(save(await ana.upload("post"))).rejects.toThrow("can’t");
   await save(await ana.upload("avatar"));
-  expect((await ana.me()).avatar).toContain("res.cloudinary.com");
+  expect((await ana.me()).avatar).toMatch(/^\/photos\/.+\/avatar$/);
 });
 
 test("rapid comments are rate limited", async () => {

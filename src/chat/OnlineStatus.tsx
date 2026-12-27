@@ -1,6 +1,13 @@
+import { config } from "@/config";
 import { useFeedSession } from "@/feed/FeedSession";
-import { usePresence } from "@convex-dev/presence/react-native";
+import { useMutation } from "convex/react";
+import { randomUUID } from "expo-crypto";
+import { useEffect } from "react";
+import { AppState } from "react-native";
 import { api } from "../../convex/_generated/api";
+import { startHeartbeat } from "./heartbeat";
+
+const interval = 30000;
 
 /** Tells people who follow each other that this member has the app open. */
 export function OnlineStatus() {
@@ -8,7 +15,37 @@ export function OnlineStatus() {
   return me ? <Heartbeat id={me.id} /> : null;
 }
 
+/** Sent without the session, which is often ending at the same moment. */
+function leave(sessionToken: string) {
+  fetch(`${config!.convexUrl}/api/mutation`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      path: "presence:disconnect",
+      args: { sessionToken },
+    }),
+  }).catch(() => {});
+}
+
 function Heartbeat({ id }: { id: string }) {
-  usePresence(api.presence, id, id, 30000);
+  const beat = useMutation(api.presence.heartbeat);
+  useEffect(() => {
+    const sessionId = randomUUID();
+    const heartbeat = startHeartbeat({
+      interval,
+      leave,
+      beat: async () =>
+        (await beat({ roomId: id, userId: id, sessionId, interval }))
+          .sessionToken,
+    });
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "background") heartbeat.pause();
+      else if (state === "active") heartbeat.resume();
+    });
+    return () => {
+      subscription.remove();
+      heartbeat.pause();
+    };
+  }, [id, beat]);
   return null;
 }

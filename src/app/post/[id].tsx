@@ -1,27 +1,28 @@
 import { PostPhoto } from "@/feed/PostPhoto";
-import { showError } from "@/errors";
+import { showError } from "@/show-error";
 import type { Post } from "@/feed/posts";
 import { timeAgo, useNow } from "@/feed/time-ago";
 import { CommentComposer, type ComposerHandle } from "@/feed/CommentComposer";
 import { CommentMenu, CommentRow } from "@/feed/CommentRow";
 import { type Comment, useComments } from "@/feed/Comments";
+import { CommentThread, EarlierButton } from "@/feed/CommentThread";
 import { useFeedSession } from "@/feed/FeedSession";
+import { ProfilePager } from "@/feed/ProfilePager";
+import { routeId } from "@/route-id";
 import { LikeButton } from "@/feed/LikeButton";
 import { Avatar } from "@/feed/ProfileRow";
 import { openProfile } from "@/feed/open-profile";
 import { useQuery } from "convex/react";
 import { Image } from "expo-image";
-import { router, useIsFocused, useLocalSearchParams } from "expo-router";
+import { router, useLocalSearchParams, type Href } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { useRef, useState } from "react";
 import {
   ActivityIndicator,
-  FlatList,
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
-  useWindowDimensions,
   StyleSheet,
   Text,
   View,
@@ -32,55 +33,29 @@ import {
 } from "react-native-safe-area-context";
 import { api } from "../../../convex/_generated/api";
 
+/** With `source`, an author's ID, the author's other posts are a swipe away. */
 export default function PostDetail() {
-  const { id, section, source } = useLocalSearchParams<{
-    source?: string;
-    id: string;
-    section?: string;
-  }>();
-  const tiles = useFeedSession().tiles.results;
-  // A stale profile link must not fall back to a different tile.
-  if (source === "profile" && tiles.some((tile) => tile.id === id))
-    return <ProfilePager selectedId={id} />;
-  return <PostPage id={id} section={section} />;
-}
-
-function ProfilePager({ selectedId }: { selectedId: string }) {
-  const { results: tiles, status, loadMore } = useFeedSession().tiles;
-  const { width } = useWindowDimensions();
-  const focused = useIsFocused();
-  const [index, setIndex] = useState(() =>
-    tiles.findIndex((tile) => tile.id === selectedId),
-  );
-
+  const params = useLocalSearchParams();
+  const id = routeId(params.id);
+  const source = routeId(params.source);
+  const { me, tiles } = useFeedSession();
+  if (!id || !source)
+    return <PostPage id={id} section={params.section} fallback="/explore" />;
+  const fallback =
+    source === me?.id
+      ? "/account"
+      : ({ pathname: "/profile/[id]", params: { id: source } } as const);
   return (
-    <FlatList
-      key={width}
-      testID="profile-pager"
-      data={tiles}
-      horizontal
-      pagingEnabled
-      directionalLockEnabled
-      bounces={false}
-      showsHorizontalScrollIndicator={false}
-      scrollEnabled={focused}
-      keyboardDismissMode="on-drag"
-      keyboardShouldPersistTaps="handled"
-      initialScrollIndex={index}
-      initialNumToRender={1}
-      windowSize={3}
-      getItemLayout={(_, i) => ({ length: width, offset: i * width, index: i })}
-      keyExtractor={(tile) => tile.id}
-      onMomentumScrollEnd={({ nativeEvent }) =>
-        setIndex(Math.round(nativeEvent.contentOffset.x / width))
-      }
-      onEndReached={() => {
-        if (status === "CanLoadMore") loadMore(30);
-      }}
-      renderItem={({ item }) => (
-        <View style={{ width }}>
-          <PostPage id={item.id} initial={item} />
-        </View>
+    <ProfilePager
+      authorId={source}
+      id={id}
+      renderPost={(postId, post) => (
+        <PostPage
+          id={postId}
+          // The member's own posts are usually loaded before the pager.
+          initial={post ?? tiles.results.find((tile) => tile.id === postId)}
+          fallback={fallback}
+        />
       )}
     />
   );
@@ -90,17 +65,21 @@ function PostPage({
   id,
   section,
   initial,
+  fallback,
 }: {
-  id: string;
-  section?: string;
+  /** Null when the link has no usable ID. */
+  id: string | null;
+  section?: string | string[];
   initial?: Post;
+  /** Where Back leads when the post was opened from a link. */
+  fallback: Href;
 }) {
   const { viewer } = useFeedSession();
-  const live = useQuery(api.posts.get, { id });
+  const live = useQuery(api.posts.get, id ? { id } : "skip");
   // The pager already has the post, so it can show before the query answers.
-  const post = live === undefined ? initial : live;
+  const post = !id ? null : live === undefined ? initial : live;
   const [menu, setMenu] = useState<{ row: Comment; y: number }>();
-  const { loading, rows, count, add, edit, remove } = useComments(id);
+  const { loading, threads, loadEarlier, add, edit, remove } = useComments(id);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const composer = useRef<ComposerHandle>(null);
   const start = useRef(0);
@@ -134,7 +113,7 @@ function PostPage({
             onPress={() =>
               router.canGoBack()
                 ? router.back()
-                : router.replace(initial ? "/account" : "/explore")
+                : router.replace(fallback)
             }
           >
             <SymbolView
@@ -232,13 +211,24 @@ function PostPage({
                     Comments
                   </Text>
                   <Text testID="comment-count" style={styles.count}>
-                    {count}
+                    {post.comments}
                   </Text>
                 </View>
-                {!count && !loading && (
+                {!threads.length && !loading && !loadEarlier && (
                   <Text style={styles.meta}>No comments yet.</Text>
                 )}
-                {rows.map((row) => (
+                {loadEarlier && (
+                  <EarlierButton
+                    testID="earlier-comments"
+                    label="View earlier comments"
+                    onPress={loadEarlier}
+                  />
+                )}
+                {threads.map((thread) => (
+                  <CommentThread
+                    key={thread.id}
+                    thread={thread}
+                    renderRow={(row) => (
                   <View
                     key={row.id}
                     onLayout={({ nativeEvent }) => {
@@ -258,6 +248,8 @@ function PostPage({
                       onOptions={(y) => setMenu({ row, y })}
                     />
                   </View>
+                    )}
+                  />
                 ))}
               </View>
             </ScrollView>

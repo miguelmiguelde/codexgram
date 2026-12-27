@@ -1,5 +1,5 @@
 import { Image } from "expo-image";
-import type { ImagePickerAsset } from "expo-image-picker";
+import type { Photo } from "@/photos/picker";
 import { useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -15,7 +15,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 export type Sheet =
-  { type: "create"; photo: ImagePickerAsset } | { type: "activity" };
+  { type: "create"; photo: Photo } | { type: "activity" };
 
 type Props = {
   sheet: Sheet;

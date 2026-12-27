@@ -2,6 +2,7 @@ import { EditProfileButton } from "@/account/EditProfileButton";
 import { ProfileView, useProfileScale } from "@/account/ProfileView";
 import { openChat } from "@/chat/open-chat";
 import { FollowButton } from "@/feed/Follows";
+import { routeId } from "@/route-id";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { router, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -17,9 +18,9 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { api } from "../../../convex/_generated/api";
 
 export default function ProfileScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const id = routeId(useLocalSearchParams().id);
   const s = useProfileScale();
-  const profile = useQuery(api.profiles.get, { id });
+  const profile = useQuery(api.profiles.get, id ? { id } : "skip");
   const tiles = usePaginatedQuery(
     api.posts.byAuthor,
     profile ? { authorId: profile.id } : "skip",
@@ -56,7 +57,7 @@ export default function ProfileScreen() {
         <StatusBar style="dark" />
         {back}
         <View style={styles.status}>
-          {profile === undefined ? (
+          {id && profile === undefined ? (
             <ActivityIndicator color="#4935ff" />
           ) : (
             <Text style={styles.text}>This account is unavailable.</Text>
@@ -105,7 +106,10 @@ export default function ProfileScreen() {
           )
         }
         onOpenPost={(postId) =>
-          router.push({ pathname: "/post/[id]", params: { id: postId } })
+          router.push({
+            pathname: "/post/[id]",
+            params: { id: postId, source: profile.id },
+          })
         }
       />
     </View>

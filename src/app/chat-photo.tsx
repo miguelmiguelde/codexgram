@@ -1,17 +1,19 @@
 import { useOutbox } from "@/chat/Outbox";
-import { usePrivatePhoto } from "@/chat/private-photo";
 import { PhotoViewer } from "@/feed/PhotoViewer";
+import { useMemberPhoto } from "@/photos/MemberPhoto";
+import { routeId } from "@/route-id";
 import { useLocalSearchParams } from "expo-router";
 
 /** `message` once it's delivered, `client` for one sent from this phone. */
 export default function ChatPhotoViewer() {
-  const { message, client } = useLocalSearchParams<{
-    message?: string;
-    client?: string;
-  }>();
+  const params = useLocalSearchParams<{ message?: string; client?: string }>();
+  const message = routeId(params.message);
   const { sentPhotos } = useOutbox();
-  const local = client ? sentPhotos[client] : undefined;
-  const remote = usePrivatePhoto(local ? undefined : message, "full");
+  const local =
+    typeof params.client === "string" ? sentPhotos[params.client] : undefined;
+  const remote = useMemberPhoto(
+    local || !message ? undefined : `/chat-photos/${message}/full`,
+  );
   const source = local ?? remote.source;
   return (
     <PhotoViewer
@@ -25,6 +27,7 @@ export default function ChatPhotoViewer() {
                 label: "Photo",
                 // Corrected as soon as the photo loads.
                 ratio: 1,
+                cachePolicy: "memory",
                 onError: local ? undefined : remote.onError,
               }
             : undefined

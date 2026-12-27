@@ -27,7 +27,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 type ViewerProps = {
   /** Undefined while loading, null when it can't be shown. */
-  photo?: Pick<PhotoProps, "source" | "label" | "ratio" | "onError"> | null;
+  photo?: Pick<
+    PhotoProps,
+    "source" | "label" | "ratio" | "cachePolicy" | "onError"
+  > | null;
   /** Where Close leads when the viewer was opened from a link. */
   fallback: "/home" | "/messages";
 };
@@ -82,6 +85,8 @@ type PhotoProps = {
   source: ImageProps["source"];
   label: string;
   ratio: number;
+  /** Chat photos must stay in memory. */
+  cachePolicy: "disk" | "memory";
   onError?: () => void;
   width: number;
   height: number;
@@ -91,6 +96,7 @@ function Photo({
   source,
   label,
   ratio,
+  cachePolicy,
   onError,
   width,
   height,
@@ -159,6 +165,7 @@ function Photo({
         <Animated.View style={[StyleSheet.absoluteFill, transform]}>
           <Image
             source={source}
+            cachePolicy={cachePolicy}
             accessible
             accessibilityLabel={label || "Photo"}
             contentFit="contain"

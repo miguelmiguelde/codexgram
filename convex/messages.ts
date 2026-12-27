@@ -10,6 +10,8 @@ import {
   query,
   type QueryCtx,
 } from "./_generated/server";
+import { attach, isFor } from "./media";
+import { photoExpired } from "./model/errors";
 import { areMutual } from "./model/follows";
 import { deliveryUrl } from "./model/cloudinary";
 import { limit } from "./model/limits";
@@ -18,6 +20,9 @@ import { profileView, viewsFor } from "./model/views";
 import { presence } from "./presence";
 
 const maxLength = 2000;
+// Bounds how far back an old acknowledgment is worked out.
+const maxScanned = 2000;
+const nothing = { page: [], isDone: true, continueCursor: "" };
 
 /**
  * One member's side of a conversation. Every read goes through the viewer's
@@ -35,32 +40,40 @@ const findSide = (
     )
     .unique();
 
-/** The member's conversations, most recent first. */
+const inboxRow = v.object({
+  person: profileView,
+  text: v.string(),
+  photo: v.boolean(),
+  outgoing: v.boolean(),
+  createdAt: v.number(),
+  unread: v.number(),
+  // Shown only while both follow each other.
+  online: v.boolean(),
+});
+
+/**
+ * The member's conversations, most recent first. With `unreadOnly` a page can
+ * come back short, or even empty, before the last one.
+ */
 export const inbox = query({
-  args: {},
-  returns: v.array(
-    v.object({
-      person: profileView,
-      text: v.string(),
-      photo: v.boolean(),
-      outgoing: v.boolean(),
-      createdAt: v.number(),
-      unread: v.number(),
-      // Shown only while both follow each other.
-      online: v.boolean(),
-    }),
-  ),
-  handler: async (ctx) => {
+  args: {
+    unreadOnly: v.optional(v.boolean()),
+    paginationOpts: paginationOptsValidator,
+  },
+  returns: paginationResultValidator(inboxRow),
+  handler: async (ctx, { unreadOnly, paginationOpts }) => {
     const viewer = await getViewer(ctx);
-    if (!viewer) return [];
-    const sides = await ctx.db
+    if (!viewer) return nothing;
+    const sides = ctx.db
       .query("conversationMembers")
       .withIndex("by_recent", (q) => q.eq("profileId", viewer._id))
-      .order("desc")
-      .take(100);
+      .order("desc");
+    const result = await (
+      unreadOnly ? sides.filter((q) => q.gt(q.field("unread"), 0)) : sides
+    ).paginate({ ...paginationOpts, maximumRowsRead: 500 });
     const { profile } = viewsFor(ctx, viewer._id);
     const rows = await Promise.all(
-      sides.map(async (side) => {
+      result.page.map(async (side) => {
         const [person, last, mutual] = await Promise.all([
           profile(side.otherId),
           ctx.db.get("messages", side.lastMessageId),
@@ -83,33 +96,54 @@ export const inbox = query({
         );
       }),
     );
-    return rows.filter((row) => row !== null);
+    return { ...result, page: rows.filter((row) => row !== null) };
   },
 });
 
-/** People the member can start a chat with. */
-export const contacts = query({
+/**
+ * Unread messages across every conversation, for the tab badge. Exact up to 99,
+ * then 100 or more: each conversation read has at least one.
+ */
+export const unreadTotal = query({
   args: {},
-  returns: v.array(profileView),
+  returns: v.number(),
   handler: async (ctx) => {
     const viewer = await getViewer(ctx);
-    if (!viewer) return [];
-    const follows = await ctx.db
+    if (!viewer) return 0;
+    const sides = await ctx.db
+      .query("conversationMembers")
+      .withIndex("by_unread", (q) =>
+        q.eq("profileId", viewer._id).gt("unread", 0),
+      )
+      .take(100);
+    return sides.reduce((total, side) => total + side.unread, 0);
+  },
+});
+
+/**
+ * People the member can start a chat with. Pages follow the member's follows,
+ * so one can be short or empty while there are more people after it.
+ */
+export const contacts = query({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(profileView),
+  handler: async (ctx, { paginationOpts }) => {
+    const viewer = await getViewer(ctx);
+    if (!viewer) return nothing;
+    const result = await ctx.db
       .query("follows")
       .withIndex("by_follower", (q) => q.eq("followerId", viewer._id))
       .order("desc")
-      .take(200);
+      .paginate(paginationOpts);
     const { profile } = viewsFor(ctx, viewer._id);
     const people = await Promise.all(
-      follows.map(async ({ followingId }) =>
+      result.page.map(async ({ followingId }) =>
         (await areMutual(ctx, viewer._id, followingId))
           ? await profile(followingId)
           : null,
       ),
     );
-    return people
-      .filter((person) => person !== null)
-      .sort((a, b) => a.username.localeCompare(b.username));
+    return { ...result, page: people.filter((person) => person !== null) };
   },
 });
 
@@ -158,7 +192,7 @@ export const list = query({
     const otherId = ctx.db.normalizeId("profiles", profileId);
     const side =
       viewer && otherId && (await findSide(ctx, viewer._id, otherId));
-    if (!side) return { page: [], isDone: true, continueCursor: "" };
+    if (!side) return nothing;
     const result = await ctx.db
       .query("messages")
       .withIndex("by_conversation", (q) =>
@@ -238,9 +272,19 @@ export const send = mutation({
         q.eq("senderId", viewer._id).eq("clientId", clientId),
       )
       .unique();
-    if (delivered) return delivered._id;
-
     const text = args.text.trim();
+    if (delivered) {
+      // Reporting success for a different message would silently lose it.
+      const side = await findSide(ctx, viewer._id, to);
+      if (
+        delivered.conversationId !== side?.conversationId ||
+        delivered.text !== text ||
+        delivered.mediaId !== mediaId
+      )
+        throw new ConvexError("This message was already sent differently.");
+      return delivered._id;
+    }
+
     if (!text && !mediaId) throw new ConvexError("Write a message first.");
     if (text.length > maxLength)
       throw new ConvexError("Keep messages under 2,000 characters.");
@@ -251,13 +295,15 @@ export const send = mutation({
     await limit(ctx, "message", viewer._id);
     if (mediaId) {
       const media = await ctx.db.get("media", mediaId);
+      if (!media) throw photoExpired();
       if (
-        media?.ownerId !== viewer._id ||
+        media.ownerId !== viewer._id ||
         media.purpose !== "message" ||
-        media.status !== "ready"
+        media.status !== "ready" ||
+        !(await isFor(ctx, mediaId, to))
       )
         throw new ConvexError("That photo can’t be used.");
-      await ctx.db.patch("media", mediaId, { status: "attached" });
+      await attach(ctx, mediaId);
     }
 
     const [mine, theirs] = await Promise.all([
@@ -300,15 +346,36 @@ export const send = mutation({
   },
 });
 
-/** Clears the viewer's unread count. The other member isn't told. */
+/**
+ * Records that the viewer has seen everything up to and including a message.
+ * Anything newer stays unread, and an acknowledgment that arrives late can only
+ * lower the count, never raise it. The other member isn't told.
+ */
 export const markRead = mutation({
-  args: { profileId: v.id("profiles") },
+  args: { profileId: v.id("profiles"), through: v.id("messages") },
   returns: v.null(),
-  handler: async (ctx, { profileId }) => {
+  handler: async (ctx, { profileId, through }) => {
     const viewer = await requireViewer(ctx);
     const side = await findSide(ctx, viewer._id, profileId);
-    if (side?.unread)
-      await ctx.db.patch("conversationMembers", side._id, { unread: 0 });
+    if (!side?.unread) return null;
+    const seen = await ctx.db.get("messages", through);
+    if (seen?.conversationId !== side.conversationId) return null;
+    // Newest first, stopping once the count can't get any lower.
+    let unread = 0;
+    const newer = ctx.db
+      .query("messages")
+      .withIndex("by_conversation", (q) =>
+        q
+          .eq("conversationId", side.conversationId)
+          .gt("_creationTime", seen._creationTime),
+      )
+      .order("desc");
+    let scanned = 0;
+    for await (const { senderId } of newer) {
+      if (senderId !== viewer._id) unread++;
+      if (unread === side.unread || ++scanned === maxScanned) return null;
+    }
+    await ctx.db.patch("conversationMembers", side._id, { unread });
     return null;
   },
 });

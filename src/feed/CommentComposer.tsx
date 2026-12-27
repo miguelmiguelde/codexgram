@@ -9,7 +9,7 @@ import {
   View,
 } from "react-native";
 import { Avatar } from "./ProfileRow";
-import { showError } from "@/errors";
+import { showError } from "@/show-error";
 import type { Person } from "./profiles";
 import type { Comment } from "./Comments";
 

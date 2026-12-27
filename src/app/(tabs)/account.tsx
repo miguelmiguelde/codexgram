@@ -50,9 +50,10 @@ export default function AccountScreen() {
       }
       button={<EditProfileButton />}
       onOpenPost={(id) =>
+        me &&
         router.push({
           pathname: "/post/[id]",
-          params: { id, source: "profile" },
+          params: { id, source: me.id },
         })
       }
     />

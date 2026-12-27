@@ -1,7 +1,15 @@
 import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
-import { deliveryUrl } from "./cloudinary";
+
+/**
+ * What a phone gets instead of a link. It's a path on this backend that only
+ * answers signed-in members, so copying it shares nothing.
+ */
+const photoPath = (
+  mediaId: Id<"media">,
+  size: "full" | "thumbnail" | "avatar",
+) => `/photos/${mediaId}/${size}`;
 
 export const profileView = v.object({
   id: v.id("profiles"),
@@ -34,9 +42,6 @@ export function viewsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
   >();
 
   async function build(row: Doc<"profiles">) {
-    const media = row.avatarMediaId
-      ? await ctx.db.get("media", row.avatarMediaId)
-      : null;
     const follow = await ctx.db
       .query("follows")
       .withIndex("by_pair", (q) =>
@@ -48,7 +53,9 @@ export function viewsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
       username: row.username,
       displayName: row.displayName,
       bio: row.bio,
-      avatar: media ? await deliveryUrl(media, "avatar") : row.providerAvatar,
+      avatar: row.avatarMediaId
+        ? photoPath(row.avatarMediaId, "avatar")
+        : row.providerAvatar,
       own: row._id === viewerId,
       following: follow !== null,
     };
@@ -80,8 +87,8 @@ export function viewsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
     return {
       id: row._id,
       author,
-      photo: await deliveryUrl(media, "full"),
-      thumbnail: await deliveryUrl(media, "thumbnail"),
+      photo: photoPath(media._id, "full"),
+      thumbnail: photoPath(media._id, "thumbnail"),
       ratio: (media.width ?? 1) / (media.height ?? 1),
       caption: row.caption,
       createdAt: row._creationTime,

@@ -2,8 +2,9 @@ import { blue } from "@/chat/colors";
 import { openChat } from "@/chat/open-chat";
 import { daysBetween, inboxTime } from "@/chat/time";
 import { Avatar } from "@/feed/ProfileRow";
+import { useLoadUntil } from "@/use-load-until";
 import { useNow } from "@/feed/time-ago";
-import { useQuery } from "convex/react";
+import { usePaginatedQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { router } from "expo-router";
 import { SymbolView } from "expo-symbols";
@@ -21,7 +22,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { api } from "../../../convex/_generated/api";
 
-type Conversation = FunctionReturnType<typeof api.messages.inbox>[number];
+type Conversation = FunctionReturnType<typeof api.messages.inbox>["page"][number];
 
 const filters = ["All", "Unread", "Groups"] as const;
 const empty = {
@@ -31,18 +32,20 @@ const empty = {
 };
 
 export default function Messages() {
-  const inbox = useQuery(api.messages.inbox);
   const [filter, setFilter] = useState<(typeof filters)[number]>("All");
   const { width } = useWindowDimensions();
   // Sizes follow the 402-point design canvas.
   const s = Math.min(width, 600) / 402;
   const now = useNow();
-  const rows =
-    filter === "Groups"
-      ? []
-      : filter === "Unread"
-        ? inbox?.filter((row) => row.unread)
-        : inbox;
+  const inbox = usePaginatedQuery(
+    api.messages.inbox,
+    filter === "Groups" ? "skip" : { unreadOnly: filter === "Unread" },
+    { initialNumItems: 20 },
+  );
+  const rows = filter === "Groups" ? [] : inbox.results;
+  // Unread chats can be far apart, so a page may hold few of them or none.
+  useLoadUntil(inbox, rows.length < 10, 20);
+  const complete = filter === "Groups" || inbox.status === "Exhausted";
 
   return (
     <SafeAreaView edges={["top", "left", "right"]} style={styles.page}>
@@ -125,6 +128,9 @@ export default function Messages() {
       <FlatList
         data={rows}
         testID="inbox"
+        onEndReached={() => {
+          if (inbox.status === "CanLoadMore") inbox.loadMore(20);
+        }}
         keyExtractor={(row) => row.person.id}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
@@ -134,14 +140,16 @@ export default function Messages() {
         }}
         renderItem={({ item }) => <Row row={item} now={now} scale={s} />}
         ListEmptyComponent={
-          rows ? (
+          complete ? (
             <Text style={styles.empty}>{empty[filter]}</Text>
           ) : (
             <ActivityIndicator color={blue} />
           )
         }
         ListFooterComponent={
-          filter === "All" && rows ? (
+          rows.length > 0 && !complete ? (
+            <ActivityIndicator color={blue} />
+          ) : filter === "All" && complete ? (
             <View
               style={[
                 styles.card,

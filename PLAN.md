@@ -4,11 +4,12 @@
 
 ### Progress notes
 
-- **Setup needed** — Clerk needs a JWT template named `convex` with the claim `aud: "convex"`. It exists on the development instance only. The three `CLOUDINARY_*` variables are set and verified on the development deployment. `CLERK_JWT_ISSUER_DOMAIN` is set on the development deployment only.
-- **Profiles** — Created automatically on first sign-in and editable afterwards. The Phase 2 setup screen is not built.
+- **Setup needed** — Clerk needs a JWT template named `convex` with the claims `aud: "convex"` and `picture: "{{user.image_url}}"`. It exists on the development instance only, and still needs the `picture` claim. The three `CLOUDINARY_*` variables are set and verified on the development deployment. `CLERK_JWT_ISSUER_DOMAIN` is set on the development deployment only.
+- **Profiles** — New members confirm their username, display name and picture before anything is visible to others.
 - **Comments** — One level of replies, plus editing, matching the built UI instead of the flat list in Phase 6.
 - **Explore topics** — Removed because posts have no topic data.
-- **Media privacy** — Photos are stored as authenticated assets behind signed URLs. Those URLs do not expire, so someone who saved one can open it until the post is deleted. Decide whether that is acceptable before adding blocking.
+- **Media privacy** — Phones load photos through the backend, which checks the member's sign-in every time, so a copied address opens nothing. Chat photos also require being in that chat, and are never saved to disk. Links handed out by earlier versions work until `moveOldPhotos` is run (see README.md).
+- **Web** — The photo endpoints send no CORS headers, because web is outside v1.
 - **Not started from Phases 4 to 6** — Video, camera capture, follower and following lists, and the activity screen.
 
 Build a simple mobile app where friends and peers can catch up through photos, short videos, comments, and private conversations. The first beta serves up to 20 regular testers. Success means two people can join, find each other, follow, publish, interact, and exchange messages on real Android devices.

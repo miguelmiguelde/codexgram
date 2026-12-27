@@ -1,4 +1,4 @@
-import { showError } from "@/errors";
+import { showError } from "@/show-error";
 import { Suggestions } from "@/explore/Suggestions";
 import { useFeedSession } from "@/feed/FeedSession";
 import { useMutation } from "convex/react";
@@ -35,6 +35,7 @@ export default function Home() {
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const {
     following,
+    loadFollowing,
     feed,
     uploads,
     retry,
@@ -126,7 +127,11 @@ export default function Home() {
         data={posts}
         ListHeaderComponent={
           <>
-            <ProfileRow profiles={following} onSelect={openProfile} />
+            <ProfileRow
+              profiles={following}
+              onSelect={openProfile}
+              onEndReached={loadFollowing}
+            />
             {uploads.map((upload) => (
               <UploadRow
                 key={upload.key}

@@ -6,13 +6,14 @@ import {
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation, mutation, query } from "./_generated/server";
-import { discard } from "./media";
+import { attach, discard } from "./media";
+import { photoExpired } from "./model/errors";
+import { maxFollowing } from "./model/limits";
 import { getViewer, requireViewer } from "./model/viewer";
 import { postView, viewsFor } from "./model/views";
 import schema from "./schema";
 
 const maxCaption = 500;
-const maxFollowed = 200;
 const nothing = { page: [], isDone: true, continueCursor: "" };
 
 /** The member's own posts and those of accounts they follow, newest first. */
@@ -26,7 +27,7 @@ export const feed = query({
       .query("follows")
       .withIndex("by_follower", (q) => q.eq("followerId", viewer._id))
       .order("desc")
-      .take(maxFollowed);
+      .take(maxFollowing);
     const authors = [viewer._id, ...follows.map((row) => row.followingId)];
     const result = await mergedStream(
       authors.map((id) =>
@@ -63,13 +64,15 @@ export const explore = query({
 
 export const byAuthor = query({
   args: {
-    authorId: v.id("profiles"),
+    // Comes from a route, so it may not be a valid ID.
+    authorId: v.string(),
     paginationOpts: paginationOptsValidator,
   },
   returns: paginationResultValidator(postView),
-  handler: async (ctx, { authorId, paginationOpts }) => {
+  handler: async (ctx, { paginationOpts, ...args }) => {
     const viewer = await getViewer(ctx);
-    if (!viewer) return nothing;
+    const authorId = ctx.db.normalizeId("profiles", args.authorId);
+    if (!viewer || !authorId) return nothing;
     const result = await ctx.db
       .query("posts")
       .withIndex("by_author", (q) => q.eq("authorId", authorId))
@@ -104,7 +107,8 @@ export const create = mutation({
     if (caption.length > maxCaption)
       throw new ConvexError("Keep captions under 500 characters.");
     const media = await ctx.db.get("media", args.mediaId);
-    if (media?.ownerId !== viewer._id || media.purpose !== "post")
+    if (!media) throw photoExpired();
+    if (media.ownerId !== viewer._id || media.purpose !== "post")
       throw new ConvexError("That photo can’t be used.");
     const existing = await ctx.db
       .query("posts")
@@ -114,7 +118,7 @@ export const create = mutation({
     if (media.status !== "ready")
       throw new ConvexError("The photo didn’t finish uploading.");
 
-    await ctx.db.patch("media", media._id, { status: "attached" });
+    await attach(ctx, media._id);
     await ctx.db.patch("profiles", viewer._id, {
       postCount: viewer.postCount + 1,
     });

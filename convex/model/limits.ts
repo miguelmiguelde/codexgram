@@ -4,21 +4,40 @@ import { components } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 
+/** The feed merges everyone a member follows, so the number has to be bounded. */
+export const maxFollowing = 1000;
+
 const limiter = new RateLimiter(components.rateLimiter, {
   like: { kind: "token bucket", rate: 60, period: MINUTE },
   follow: { kind: "token bucket", rate: 30, period: MINUTE },
   comment: { kind: "token bucket", rate: 20, period: MINUTE },
   message: { kind: "token bucket", rate: 60, period: MINUTE },
-  photo: { kind: "token bucket", rate: 60, period: HOUR },
+  // Posts, profile pictures and chat photos share one budget per member, and
+  // everyone shares one Cloudinary account.
   upload: { kind: "token bucket", rate: 30, period: HOUR },
+  allUploads: { kind: "token bucket", rate: 200, period: HOUR },
+  verify: { kind: "token bucket", rate: 60, period: HOUR },
+  // Each check makes at most one Admin API call. A full bucket plus an hour of
+  // refills is 480, under the free plan's 500 an hour.
+  allVerifications: { kind: "token bucket", rate: 240, period: HOUR },
 });
 
 export async function limit(
   ctx: MutationCtx,
-  name: "like" | "follow" | "comment" | "message" | "photo" | "upload",
+  name: "like" | "follow" | "comment" | "message" | "upload" | "verify",
   profileId: Id<"profiles">,
 ) {
   const { ok } = await limiter.limit(ctx, name, { key: profileId });
   if (!ok)
     throw new ConvexError("You’re doing that too often. Try again shortly.");
+}
+
+/** Protects the shared Cloudinary account, whoever is asking. */
+export async function limitEveryone(
+  ctx: MutationCtx,
+  name: "allUploads" | "allVerifications",
+) {
+  const { ok } = await limiter.limit(ctx, name);
+  if (!ok)
+    throw new ConvexError("Photos are busy right now. Try again later.");
 }

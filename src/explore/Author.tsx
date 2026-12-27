@@ -7,13 +7,21 @@ type Props = {
   onSelect: (profile: Profile) => void;
   compact?: boolean;
   testID?: string;
+  /** What tapping does, if not opening the profile. */
+  label?: string;
 };
 
-export function Author({ profile, onSelect, compact, testID }: Props) {
+export function Author({
+  profile,
+  onSelect,
+  compact,
+  testID,
+  label = `View ${profile.username}’s profile`,
+}: Props) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`View ${profile.username}’s profile`}
+      accessibilityLabel={label}
       testID={testID}
       onPress={() => onSelect(profile)}
       style={({ pressed }) => [

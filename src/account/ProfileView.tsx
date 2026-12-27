@@ -3,7 +3,7 @@ import type { Post } from "@/feed/posts";
 import type { Person } from "@/feed/profiles";
 import type { api } from "../../convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
-import { Image } from "expo-image";
+import { MemberPhoto } from "@/photos/MemberPhoto";
 import type { ReactNode } from "react";
 import {
   Pressable,
@@ -188,7 +188,7 @@ export function ProfileView({
                 overflow: "hidden",
               }}
             >
-              <Image
+              <MemberPhoto
                 source={tile.thumbnail}
                 style={StyleSheet.absoluteFill}
               />

@@ -9,14 +9,17 @@
  */
 
 import type * as comments from "../comments.js";
+import type * as crons from "../crons.js";
 import type * as follows from "../follows.js";
 import type * as http from "../http.js";
 import type * as likes from "../likes.js";
 import type * as media from "../media.js";
 import type * as messages from "../messages.js";
 import type * as model_cloudinary from "../model/cloudinary.js";
+import type * as model_errors from "../model/errors.js";
 import type * as model_follows from "../model/follows.js";
 import type * as model_limits from "../model/limits.js";
+import type * as model_search from "../model/search.js";
 import type * as model_viewer from "../model/viewer.js";
 import type * as model_views from "../model/views.js";
 import type * as posts from "../posts.js";
@@ -31,14 +34,17 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   comments: typeof comments;
+  crons: typeof crons;
   follows: typeof follows;
   http: typeof http;
   likes: typeof likes;
   media: typeof media;
   messages: typeof messages;
   "model/cloudinary": typeof model_cloudinary;
+  "model/errors": typeof model_errors;
   "model/follows": typeof model_follows;
   "model/limits": typeof model_limits;
+  "model/search": typeof model_search;
   "model/viewer": typeof model_viewer;
   "model/views": typeof model_views;
   posts: typeof posts;

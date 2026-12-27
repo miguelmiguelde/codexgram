@@ -10,7 +10,17 @@ This is an [Expo](https://expo.dev) project created with [`create-expo-app`](htt
    npx @expo/agent-cli install
    ```
 
-2. Set `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` in the ignored `.env.local` file using the Codexgram development instance. The mobile app only needs the publishable key. Never expose a secret key through an `EXPO_PUBLIC_` variable.
+2. Put these in the ignored `.env.local` file. The app checks them on launch and shows what's wrong instead of failing later.
+
+   | Variable | Value |
+   | --- | --- |
+   | `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` | The publishable key of the Codexgram development instance |
+   | `EXPO_PUBLIC_CONVEX_URL` | `https://<deployment>.convex.cloud` |
+   | `EXPO_PUBLIC_CONVEX_SITE_URL` | `https://<deployment>.convex.site`, the same deployment. Photos load from here. |
+
+   `npx convex dev` writes the two Convex addresses. Everything named `EXPO_PUBLIC_` ends up inside the app, so never put a secret in one.
+
+   Release builds need all three as build-time environment variables, for example in an EAS environment, pointing at the production instances. They must use `https://`.
 
 3. Start the app on the iOS simulator or replace `--ios` with `--android` for an emulator.
 
@@ -23,6 +33,28 @@ This is an [Expo](https://expo.dev) project created with [`create-expo-app`](htt
 The Google and Apple buttons use Clerk browser SSO. The development instance needs the Native API and both social connections enabled. The registered callbacks are `codexgram://sso-callback` for installed builds and `exp://127.0.0.1:8082/--/sso-callback` or the same URL on port 8081 for local Expo Go. When using another host or port, register its exact callback in the development instance before testing. Keep Expo Go callbacks out of production.
 
 To check a session, sign in, close and reopen the app, and confirm the account screen returns. Sign out and open `/account` again. The sign-in screen should appear.
+
+### Token template
+
+Convex needs a Clerk JWT template named `convex` with these claims:
+
+```json
+{ "aud": "convex", "picture": "{{user.image_url}}" }
+```
+
+`picture` lets new members choose to use their sign-in picture. The backend reads it only from the signed token. Without the claim, the option doesn't appear and they start with an initial.
+
+## Backend operations
+
+- **Deploy the backend and app together.** Function arguments changed in this version, so an older app can't use the newer backend, or the reverse.
+- **Pause uploads.** Set `PHOTO_UPLOADS_PAUSED` to `chat` or `all` in the Convex environment. Existing photos keep working. Remove it to resume.
+- **Retire old photo links.** Versions before this one gave phones permanent Cloudinary links to posts and profile pictures. `npx convex run media:moveOldPhotos '{"before": <time in ms>}'` moves those files so the links stop working. Run it once, after everyone has updated. It changes files in Cloudinary, so export the database first.
+- **Roll back.** New state is kept in separate tables, so the previous messaging version (`fab978e`) accepts the current data. That stops being true for photos once `moveOldPhotos` has run. Versions without message photos can't be restored after one has been sent. Pause uploads and fix forward instead.
+- **Watch bandwidth.** Photos pass through Convex, which checks who is asking. The free plan includes 1 GB of outgoing data a month. Phones keep posts and profile pictures until sign-out. Chat photos are only kept in memory and download again after a restart.
+
+## Tests
+
+`npm test` runs the backend and app tests. They need no network, account or device.
 
 ## Expo resources
 
