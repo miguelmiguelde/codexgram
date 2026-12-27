@@ -1,65 +1,66 @@
 type Options = {
-  /** Says the member is online. Resolves to a token for `leave`. */
-  beat: () => Promise<string>;
-  /** Says they've left. Has to work without the session, and never throw. */
+  /** Says the member is online for this visit. Resolves to a token for `leave`. */
+  beat: (visit: string) => Promise<string>;
+  /** Says a visit is over. Has to work without the session, and never throw. */
   leave: (token: string) => void;
+  /** An ID nobody has used before. */
+  newVisit: () => string;
   interval: number;
 };
 
 /**
  * Reports the member as online until stopped. Replaces the presence package's
  * hook, where one refused request blocks every later one.
+ *
+ * Leaving travels separately from the heartbeats, so it can arrive after the
+ * member is back. Each return is therefore a new visit, which a late goodbye
+ * from the one before can't end.
  */
-export function startHeartbeat({ beat, leave, interval }: Options) {
+export function startHeartbeat({ interval, ...options }: Options) {
+  let end: (() => void) | undefined;
+  const heartbeat = {
+    pause() {
+      end?.();
+      end = undefined;
+    },
+    resume() {
+      end ??= startVisit({ interval, ...options });
+    },
+  };
+  heartbeat.resume();
+  return heartbeat;
+}
+
+/** Returns a function that ends the visit. */
+function startVisit({ beat, leave, newVisit, interval }: Options) {
+  const visit = newVisit();
   let token: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let running = false;
-  let again = false;
-  let active = true;
+  let over = false;
   let failures = 0;
 
   async function tick() {
-    clearTimeout(timer);
-    if (!active) return;
-    if (running) {
-      again = true;
-      return;
-    }
-    running = true;
     try {
-      token = await beat();
+      token = await beat(visit);
       failures = 0;
     } catch {
       failures++;
     }
-    running = false;
-    if (!active) {
-      depart();
+    if (over) {
+      // This one may have arrived after the goodbye, and started it again.
+      if (token) leave(token);
       return;
     }
-    const soon = again;
-    again = false;
     timer = setTimeout(
       tick,
-      soon ? 0 : failures ? Math.min(2000 * 2 ** (failures - 1), interval) : interval,
+      failures ? Math.min(2000 * 2 ** (failures - 1), interval) : interval,
     );
   }
 
-  function depart() {
+  tick();
+  return () => {
+    over = true;
     clearTimeout(timer);
     if (token) leave(token);
-    token = undefined;
-  }
-
-  tick();
-  return {
-    pause() {
-      active = false;
-      depart();
-    },
-    resume() {
-      active = true;
-      tick();
-    },
   };
 }

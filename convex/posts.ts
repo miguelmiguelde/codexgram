@@ -5,15 +5,19 @@ import {
 } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { attach, discard } from "./media";
 import { photoExpired } from "./model/errors";
+import { findFollow } from "./model/follows";
 import { maxFollowing } from "./model/limits";
 import { getViewer, requireViewer } from "./model/viewer";
 import { postView, viewsFor } from "./model/views";
 import schema from "./schema";
 
 const maxCaption = 500;
+// How many posts one page may look through for someone who follows very many.
+const maxScanned = 500;
 const nothing = { page: [], isDone: true, continueCursor: "" };
 
 /** The member's own posts and those of accounts they follow, newest first. */
@@ -27,17 +31,37 @@ export const feed = query({
       .query("follows")
       .withIndex("by_follower", (q) => q.eq("followerId", viewer._id))
       .order("desc")
-      .take(maxFollowing);
-    const authors = [viewer._id, ...follows.map((row) => row.followingId)];
-    const result = await mergedStream(
-      authors.map((id) =>
-        stream(ctx.db, schema)
-          .query("posts")
-          .withIndex("by_author", (q) => q.eq("authorId", id))
-          .order("desc"),
-      ),
-      ["_creationTime"],
-    ).paginate(paginationOpts);
+      .take(maxFollowing + 1);
+    let result;
+    if (follows.length <= maxFollowing) {
+      const authors = [viewer._id, ...follows.map((row) => row.followingId)];
+      result = await mergedStream(
+        authors.map((id) =>
+          stream(ctx.db, schema)
+            .query("posts")
+            .withIndex("by_author", (q) => q.eq("authorId", id))
+            .order("desc"),
+        ),
+        ["_creationTime"],
+      ).paginate(paginationOpts);
+    } else {
+      // Follows from before the limit are too many to merge, so this goes
+      // through everyone's posts instead. A page can come back short, or empty
+      // with more after it.
+      const known = new Map<Id<"profiles">, boolean>([[viewer._id, true]]);
+      result = await stream(ctx.db, schema)
+        .query("posts")
+        .order("desc")
+        .filterWith(async ({ authorId }) => {
+          let shown = known.get(authorId);
+          if (shown === undefined) {
+            shown = (await findFollow(ctx, viewer._id, authorId)) !== null;
+            known.set(authorId, shown);
+          }
+          return shown;
+        })
+        .paginate({ ...paginationOpts, maximumRowsRead: maxScanned });
+    }
     return {
       ...result,
       page: await viewsFor(ctx, viewer._id).posts(result.page),

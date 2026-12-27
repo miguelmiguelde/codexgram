@@ -1,7 +1,7 @@
 import type { Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 
-const findFollow = (
+export const findFollow = (
   ctx: QueryCtx,
   followerId: Id<"profiles">,
   followingId: Id<"profiles">,

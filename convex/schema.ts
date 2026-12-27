@@ -66,10 +66,15 @@ export default defineSchema({
     checkingUntil: v.number(),
   }).index("by_media", ["mediaId"]),
 
-  /** Photos moved to a new address, which ends links copied before the move. */
-  mediaMoves: defineTable({ mediaId: v.id("media") }).index("by_media", [
-    "mediaId",
-  ]),
+  /**
+   * Photos given a new address, which ends links copied before the move. The
+   * row is written first, so a move that's cut short is never forgotten.
+   */
+  mediaMoves: defineTable({
+    mediaId: v.id("media"),
+    // Unset until the move is confirmed. The file can be at either address.
+    movedAt: v.optional(v.number()),
+  }).index("by_media", ["mediaId"]),
 
   /** Files Cloudinary still has to delete. A row goes once it confirms. */
   mediaDeletions: defineTable({

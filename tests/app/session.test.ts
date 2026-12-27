@@ -164,6 +164,54 @@ describe("sign-in tokens", () => {
     expect(problems.at(-1)).toBe("failed");
   });
 
+  test("trying again replaces the attempt that's still waiting", async () => {
+    const wakes: (() => void)[] = [];
+    const problems: (string | undefined)[] = [];
+    let online = false;
+    const getToken = vi.fn(async () => {
+      if (!online) throw new Error("offline");
+      return "token";
+    });
+    const fetchToken = createTokenFetcher({
+      getToken,
+      isActive: () => true,
+      isPermanent: isPermanentAuthError,
+      onProblem: (problem) => problems.push(problem),
+      wait: () => new Promise<void>((resolve) => wakes.push(resolve)),
+    });
+    const attempts = [fetchToken(false), fetchToken(true), fetchToken(true)];
+    await settle();
+    expect(getToken).toHaveBeenCalledTimes(3);
+    // Only the last one is still trying, and the others don't report anything.
+    expect(wakes).toHaveLength(1);
+    expect(problems).toEqual(["retrying"]);
+
+    online = true;
+    wakes[0]();
+    expect(await Promise.all(attempts)).toEqual(["token", "token", "token"]);
+    expect(getToken).toHaveBeenCalledTimes(4);
+  });
+
+  test("an attempt that wakes up after a retry asks nothing", async () => {
+    const wakes: (() => void)[] = [];
+    const getToken = vi
+      .fn(async (): Promise<string | null> => "token")
+      .mockRejectedValueOnce(new Error("offline"));
+    const fetchToken = createTokenFetcher({
+      getToken,
+      isActive: () => true,
+      isPermanent: isPermanentAuthError,
+      onProblem: () => {},
+      wait: () => new Promise<void>((resolve) => wakes.push(resolve)),
+    });
+    const first = fetchToken(false);
+    await settle();
+    expect(await fetchToken(true)).toBe("token");
+    wakes[0]();
+    expect(await first).toBe("token");
+    expect(getToken).toHaveBeenCalledTimes(2);
+  });
+
   test("rate limits and server errors are temporary", () => {
     for (const status of [408, 429, 500, 503])
       expect(isPermanentAuthError({ status })).toBe(false);

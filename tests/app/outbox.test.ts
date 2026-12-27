@@ -140,6 +140,31 @@ describe("outbox", () => {
   });
 });
 
+describe("photos kept on this phone", () => {
+  test("a sent one stays until its file is reported missing", async () => {
+    const { queue } = setup();
+    await queue.send(bob, "", photo);
+    expect(queue.getState().sentPhotos).toEqual({ client1: photo.uri });
+    queue.forgetPhoto("client1");
+    expect(queue.getState().sentPhotos).toEqual({});
+    const state = queue.getState();
+    queue.forgetPhoto("client1");
+    expect(queue.getState()).toBe(state);
+  });
+
+  test("a discarded message leaves none behind", async () => {
+    const { queue, server } = setup();
+    await queue.send(bob, "kept", photo);
+    server.upload.mockRejectedValueOnce(new Error("offline"));
+    await queue.send(bob, "discarded", photo);
+    queue.discard("client2");
+    expect(queue.getState()).toEqual({
+      items: [],
+      sentPhotos: { client1: photo.uri },
+    });
+  });
+});
+
 describe("times of messages being sent", () => {
   beforeEach(() => vi.useFakeTimers({ now: 1000 }));
   afterEach(() => vi.useRealTimers());

@@ -14,9 +14,11 @@ const rings = [
 ] as const;
 
 export function Avatar({ profile, size }: { profile: Person; size: number }) {
-  const [failed, setFailed] = useState(false);
+  // Which picture failed, so that a new one is still tried.
+  const [failed, setFailed] = useState<Person["avatar"]>();
   const shape = { width: size, height: size, borderRadius: size / 2 };
-  if (!profile.avatar || failed) {
+  const { avatar } = profile;
+  if (!avatar || failed === avatar) {
     return (
       <View style={[shape, styles.initial]}>
         <Text
@@ -29,10 +31,10 @@ export function Avatar({ profile, size }: { profile: Person; size: number }) {
   }
   return (
     <MemberPhoto
-      source={profile.avatar}
+      source={avatar}
       style={shape}
       contentFit="cover"
-      onError={() => setFailed(true)}
+      onError={() => setFailed(avatar)}
     />
   );
 }

@@ -108,23 +108,31 @@ function OneSession({
     return () => created.end();
   }, []);
 
-  const auth = useMemo<Auth | undefined>(() => {
-    if (!client) return undefined;
-    const fetchToken = createTokenFetcher({
-      getToken: (skipCache) => askClerk(latest.get(), sessionId, skipCache),
-      isActive: () => !client.signal.aborted,
-      isPermanent: isPermanentAuthError,
-      onProblem: setProblem,
-    });
-    return {
-      isLoading: false,
-      isAuthenticated: !!sessionId,
-      fetchAccessToken: ({ forceRefreshToken }) =>
-        // A manual retry also has to get past Clerk's cache.
-        fetchToken(forceRefreshToken || attempt > 0),
-    };
-    // A new function makes Convex log in again.
-  }, [client, latest, sessionId, attempt]);
+  // One for the whole session, so a retry replaces the attempt before it.
+  const fetchToken = useMemo(
+    () =>
+      client &&
+      createTokenFetcher({
+        getToken: (skipCache) => askClerk(latest.get(), sessionId, skipCache),
+        isActive: () => !client.signal.aborted,
+        isPermanent: isPermanentAuthError,
+        onProblem: setProblem,
+      }),
+    [client, latest, sessionId],
+  );
+
+  const auth = useMemo<Auth | undefined>(
+    () =>
+      fetchToken && {
+        isLoading: false,
+        isAuthenticated: !!sessionId,
+        // A new function makes Convex log in again. A manual retry also has to
+        // get past Clerk's cache.
+        fetchAccessToken: ({ forceRefreshToken }) =>
+          fetchToken(forceRefreshToken || attempt > 0),
+      },
+    [fetchToken, sessionId, attempt],
+  );
 
   const photoToken = useMemo<Session["photoToken"]>(() => {
     let token: string | undefined;

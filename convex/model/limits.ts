@@ -4,7 +4,7 @@ import { components } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 
-/** The feed merges everyone a member follows, so the number has to be bounded. */
+/** The most accounts the feed can merge. Nobody can follow more from now on. */
 export const maxFollowing = 1000;
 
 const limiter = new RateLimiter(components.rateLimiter, {

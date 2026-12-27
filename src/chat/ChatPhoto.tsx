@@ -7,6 +7,8 @@ export type BubblePhoto = {
   ratio: number;
   /** The file on this phone, for a photo sent from it. */
   uri?: string;
+  /** Called when that file can't be shown any more. */
+  onMissing?: () => void;
   /** The delivered message to load the photo from. */
   messageId?: string;
   /** Set while uploading. */
@@ -27,7 +29,7 @@ export function ChatPhoto({
   accessibilityLabel,
   onPress,
 }: Props) {
-  const { ratio, uri, messageId, progress } = photo;
+  const { ratio, uri, onMissing, messageId, progress } = photo;
   const remote = useMemberPhoto(
     uri || !messageId ? undefined : `/chat-photos/${messageId}/thumbnail`,
   );
@@ -43,7 +45,7 @@ export function ChatPhoto({
       {!remote.failed && (
         <Image
           source={uri ?? remote.source}
-          onError={uri ? undefined : remote.onError}
+          onError={uri ? onMissing : remote.onError}
           // Phones ignore the response's no-store, so never on disk.
           cachePolicy="memory"
           transition={uri ? 0 : 120}

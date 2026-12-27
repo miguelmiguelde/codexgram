@@ -30,11 +30,11 @@ function leave(sessionToken: string) {
 function Heartbeat({ id }: { id: string }) {
   const beat = useMutation(api.presence.heartbeat);
   useEffect(() => {
-    const sessionId = randomUUID();
     const heartbeat = startHeartbeat({
       interval,
       leave,
-      beat: async () =>
+      newVisit: randomUUID,
+      beat: async (sessionId) =>
         (await beat({ roomId: id, userId: id, sessionId, interval }))
           .sessionToken,
     });

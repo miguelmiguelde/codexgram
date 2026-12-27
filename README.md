@@ -48,7 +48,7 @@ Convex needs a Clerk JWT template named `convex` with these claims:
 
 - **Deploy the backend and app together.** Function arguments changed in this version, so an older app can't use the newer backend, or the reverse.
 - **Pause uploads.** Set `PHOTO_UPLOADS_PAUSED` to `chat` or `all` in the Convex environment. Existing photos keep working. Remove it to resume.
-- **Retire old photo links.** Versions before this one gave phones permanent Cloudinary links to posts and profile pictures. `npx convex run media:moveOldPhotos '{"before": <time in ms>}'` moves those files so the links stop working. Run it once, after everyone has updated. It changes files in Cloudinary, so export the database first.
+- **Retire old photo links.** Versions before this one gave phones permanent Cloudinary links to posts and profile pictures. `npx convex run media:moveOldPhotos '{"before": <time in ms>}'` moves those files so the links stop working. Run it once, after everyone has updated. Photos stay visible while it runs. If it stops early or logs `Couldn't move`, run it again with the same time to finish. It changes files in Cloudinary, so export the database first.
 - **Roll back.** New state is kept in separate tables, so the previous messaging version (`fab978e`) accepts the current data. That stops being true for photos once `moveOldPhotos` has run. Versions without message photos can't be restored after one has been sent. Pause uploads and fix forward instead.
 - **Watch bandwidth.** Photos pass through Convex, which checks who is asking. The free plan includes 1 GB of outgoing data a month. Phones keep posts and profile pictures until sign-out. Chat photos are only kept in memory and download again after a restart.
 

@@ -8,9 +8,9 @@ import { useLocalSearchParams } from "expo-router";
 export default function ChatPhotoViewer() {
   const params = useLocalSearchParams<{ message?: string; client?: string }>();
   const message = routeId(params.message);
-  const { sentPhotos } = useOutbox();
-  const local =
-    typeof params.client === "string" ? sentPhotos[params.client] : undefined;
+  const { sentPhotos, forgetPhoto } = useOutbox();
+  const client = typeof params.client === "string" ? params.client : "";
+  const local: string | undefined = sentPhotos[client];
   const remote = useMemberPhoto(
     local || !message ? undefined : `/chat-photos/${message}/full`,
   );
@@ -28,7 +28,7 @@ export default function ChatPhotoViewer() {
                 // Corrected as soon as the photo loads.
                 ratio: 1,
                 cachePolicy: "memory",
-                onError: local ? undefined : remote.onError,
+                onError: local ? () => forgetPhoto(client) : remote.onError,
               }
             : undefined
       }

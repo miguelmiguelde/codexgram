@@ -238,6 +238,80 @@ describe("photo delivery", () => {
   });
 });
 
+describe("an interrupted move of old photos", () => {
+  /** Cloudinary moves the file, but its answer never arrives. */
+  async function interrupted() {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const setup = backend();
+    const ana = await setup.join("ana");
+    const id = await ana.post();
+    const [oldFile] = setup.files;
+    const newFile = oldFile.replace("codexgram/", "codexgram/moved/");
+    setup.rules.push((method) => {
+      if (method !== "rename") return undefined;
+      setup.files.delete(oldFile);
+      setup.files.add(newFile);
+      throw new Error("connection lost");
+    });
+    const { photo } = (await ana.as.query(api.posts.get, { id }))!;
+    const before = Date.now() + 1;
+    const move = () =>
+      setup.t.action(internal.media.moveOldPhotos, { before });
+    expect(await move()).toEqual({ moved: 0, failed: 1 });
+    setup.rules.length = 0;
+    return { ...setup, ana, id, photo, move, newFile };
+  }
+  afterEach(() => void vi.restoreAllMocks());
+
+  test("keeps the photo visible, and is finished by a repeat", async () => {
+    const { ana, photo, move, calls } = await interrupted();
+    expect((await ana.as.fetch(photo)).status).toBe(200);
+    expect(await move()).toEqual({ moved: 1, failed: 0 });
+    calls.length = 0;
+    expect((await ana.as.fetch(photo)).status).toBe(200);
+    // Settled, so it's found at once.
+    expect(calls).toHaveLength(1);
+    expect(await move()).toEqual({ moved: 0, failed: 0 });
+  });
+
+  test("leaves no file behind when the post is deleted", async () => {
+    const { t, ana, id, files, newFile } = await interrupted();
+    expect([...files]).toEqual([newFile]);
+    await ana.as.mutation(api.posts.remove, { id });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(files.size).toBe(0);
+  });
+
+  test("a move that lands just after a deletion is cleaned up too", async () => {
+    const { t, ana, id, files, newFile } = await interrupted();
+    files.clear();
+    await ana.as.mutation(api.posts.remove, { id });
+    vi.advanceTimersByTime(1);
+    await t.finishInProgressScheduledFunctions();
+    files.add(newFile);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(files.size).toBe(0);
+  });
+
+  test("a photo that couldn't move stays where it was", async () => {
+    const { join, t, rules } = backend();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const ana = await join("ana");
+    const id = await ana.post();
+    const { photo } = (await ana.as.query(api.posts.get, { id }))!;
+    rules.push((method) =>
+      method === "rename" ? new Response("", { status: 500 }) : undefined,
+    );
+    const before = Date.now() + 1;
+    expect(await t.action(internal.media.moveOldPhotos, { before })).toEqual({
+      moved: 0,
+      failed: 1,
+    });
+    expect((await ana.as.fetch(photo)).status).toBe(200);
+    expect((await t.fetch(photo)).status).toBe(401);
+  });
+});
+
 describe("photo deletion", () => {
   async function unsentPhoto() {
     const setup = backend();
@@ -433,6 +507,48 @@ describe("long lists", () => {
     expect((await t.query(api.profiles.following, page())).page).toEqual([]);
   });
 
+  test("nobody is missing from the feed of someone over the follow limit", async () => {
+    const { t, join, seedProfiles, seedFollows } = backend();
+    const [ana, ben, cat] = [await join("ana"), await join("ben"), await join("cat")];
+    await ben.post("from ben");
+    await cat.post("from a stranger");
+    // The oldest follow, which the newest 1,000 leave out.
+    await ana.follow(ben.id);
+    const others = await seedProfiles(1000);
+    const follow = (ids: Id<"profiles">[]) =>
+      seedFollows(ids.map((id) => [ana.id, id]));
+    await follow(others.slice(0, 999));
+    vi.advanceTimersByTime(5);
+    await t.run(async (ctx) => {
+      const mediaId = await ctx.db.insert("media", {
+        ownerId: cat.id,
+        purpose: "post",
+        status: "attached",
+      });
+      const post = { mediaId, likeCount: 0, commentCount: 0 };
+      for (let i = 0; i < 600; i++)
+        await ctx.db.insert("posts", { ...post, authorId: cat.id, caption: "" });
+    });
+    await ana.post("first");
+    await ana.post("second");
+    const captions = (rows: { caption: string }[]) =>
+      rows.map(({ caption }) => caption);
+    const feed = (opts: ReturnType<typeof page>) =>
+      ana.as.query(api.posts.feed, opts);
+
+    const atLimit = await feed(page(1));
+    expect(captions(atLimit.page)).toEqual(["second"]);
+    // Going over the limit between two pages doesn't lose the place.
+    await follow(others.slice(999));
+    const rest = await feed(page(1, atLimit.continueCursor));
+    expect(captions(rest.page)).toEqual(["first"]);
+
+    const { rows, pages } = await all(feed, 10);
+    expect(captions(rows)).toEqual(["second", "first", "from ben"]);
+    // Each page looks through a limited number of posts.
+    expect(pages).toBeGreaterThan(1);
+  });
+
   test("the follow limit is enforced and explained, and unfollowing still works", async () => {
     const { t, join } = backend();
     const [ana, ben, cat] = [await join("ana"), await join("ben"), await join("cat")];
@@ -574,6 +690,25 @@ describe("presence", () => {
     expect(await t.mutation(api.presence.disconnect, { sessionToken })).toBeNull();
     expect(await list(ben.as)).toMatchObject([{ online: false }]);
   });
+});
+
+test("a goodbye that arrives late doesn't take a returning member offline", async () => {
+  const { t, friends } = backend();
+  const [ana, ben] = await friends("ana", "ben");
+  await ben.send(ana.id, "hi");
+  const beat = (sessionId: string) =>
+    ben.as.mutation(api.presence.heartbeat, {
+      roomId: "",
+      userId: "",
+      sessionId,
+      interval: 30000,
+    });
+  const online = async () =>
+    (await ana.as.query(api.messages.inbox, page())).page[0].online;
+  const { sessionToken } = await beat("before");
+  await beat("after");
+  await t.mutation(api.presence.disconnect, { sessionToken });
+  expect(await online()).toBe(true);
 });
 
 describe("first sign-in", () => {

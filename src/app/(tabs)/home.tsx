@@ -41,6 +41,7 @@ export default function Home() {
     retry,
     discard,
     homePosts: posts,
+    loadMorePosts,
     hidePost,
     createPost,
   } = useFeedSession();
@@ -136,7 +137,7 @@ export default function Home() {
               <UploadRow
                 key={upload.key}
                 upload={upload}
-                onRetry={() => retry(upload)}
+                onRetry={() => retry(upload.key)}
                 onDiscard={() => discard(upload.key)}
               />
             ))}
@@ -159,11 +160,9 @@ export default function Home() {
             onMore={() => showOptions(item)}
           />
         )}
-        onEndReached={() => {
-          if (feed.status === "CanLoadMore") feed.loadMore(10);
-        }}
+        onEndReached={loadMorePosts}
         ListEmptyComponent={
-          feed.status === "LoadingFirstPage" ? (
+          feed.status !== "Exhausted" ? (
             <ActivityIndicator color="#4935ff" style={{ margin: 30 }} />
           ) : feed.results.length ? (
             <Text style={styles.empty}>No posts to show.</Text>

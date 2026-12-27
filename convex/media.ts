@@ -302,8 +302,8 @@ export const markReady = internalMutation({
 });
 
 /**
- * Where a post's photo or a profile picture is stored, or null unless the
- * caller is a member and it's still in use. Blocking will belong here too.
+ * Where to look for a post's photo or a profile picture, in order. Empty unless
+ * the caller is a member and it's still in use. Blocking will belong here too.
  */
 export const photoUrl = internalQuery({
   args: {
@@ -315,23 +315,28 @@ export const photoUrl = internalQuery({
       v.literal("avatar"),
     ),
   },
-  returns: v.union(v.string(), v.null()),
+  returns: v.array(v.string()),
   handler: async (ctx, { mediaId, size }) => {
     const id = ctx.db.normalizeId("media", mediaId);
     const media =
       id && (await getViewer(ctx)) && (await ctx.db.get("media", id));
-    if (!media) return null;
+    if (!media) return [];
     if (media.purpose === "post") {
       const post = await ctx.db
         .query("posts")
         .withIndex("by_media", (q) => q.eq("mediaId", media._id))
         .unique();
-      if (!post || size === "avatar") return null;
+      if (!post || size === "avatar") return [];
     } else if (media.purpose === "avatar") {
       const owner = await ctx.db.get("profiles", media.ownerId);
-      if (owner?.avatarMediaId !== media._id || size !== "avatar") return null;
-    } else return null;
-    return await deliveryUrl(media, size, !!(await findMove(ctx, media._id)));
+      if (owner?.avatarMediaId !== media._id || size !== "avatar") return [];
+    } else return [];
+    const move = await findMove(ctx, media._id);
+    // The old address first: if the file has left it, it's at the new one.
+    const places = !move ? [false] : move.movedAt ? [true] : [false, true];
+    return await Promise.all(
+      places.map((moved) => deliveryUrl(media, size, moved)),
+    );
   },
 });
 
@@ -359,11 +364,17 @@ export async function discard(ctx: MutationCtx, mediaId: Id<"media">) {
   await deleteFile(ctx, publicIdFor(mediaId));
   if (media?.purpose === "message")
     await deleteFile(ctx, chatPublicIdFor(mediaId));
-  else if (moved) await deleteFile(ctx, movedPublicIdFor(mediaId));
+  else if (moved)
+    // One that's still under way could put the file there after a deletion.
+    await deleteFile(
+      ctx,
+      movedPublicIdFor(mediaId),
+      moved.movedAt ? 0 : MINUTE,
+    );
 }
 
 /** Remembers the file until Cloudinary confirms that it's gone. */
-async function deleteFile(ctx: MutationCtx, publicId: string) {
+async function deleteFile(ctx: MutationCtx, publicId: string, delay = 0) {
   const queued = await ctx.db
     .query("mediaDeletions")
     .withIndex("by_public_id", (q) => q.eq("publicId", publicId))
@@ -372,9 +383,9 @@ async function deleteFile(ctx: MutationCtx, publicId: string) {
   const id = await ctx.db.insert("mediaDeletions", {
     publicId,
     attempts: 0,
-    overdueAt: Date.now() + grace,
+    overdueAt: Date.now() + delay + grace,
   });
-  await ctx.scheduler.runAfter(0, internal.media.runDeletion, { id });
+  await ctx.scheduler.runAfter(delay, internal.media.runDeletion, { id });
 }
 
 // How long a scheduled deletion may take before the sweep starts it again.
@@ -476,7 +487,8 @@ export const queueDeletion = internalMutation({
  * Gives posts and profile pictures shared before this version a new address,
  * because phones used to receive permanent links to the old one. Started by
  * hand, once: `npx convex run media:moveOldPhotos '{"before": <time in ms>}'`.
- * Safe to stop and repeat.
+ * Safe to stop and repeat: photos stay visible throughout, and a repeat
+ * finishes any that were cut short.
  */
 export const moveOldPhotos = internalAction({
   args: { before: v.number(), cursor: v.optional(v.string()) },
@@ -491,7 +503,11 @@ export const moveOldPhotos = internalAction({
         cursor: cursor ?? null,
       });
     let moved = 0;
+    let failed = 0;
     for (const mediaId of ids) {
+      // Deleted or replaced since the list was made.
+      if (!(await ctx.runMutation(internal.media.startMove, { mediaId })))
+        continue;
       const response = await move(
         publicIdFor(mediaId),
         movedPublicIdFor(mediaId),
@@ -504,14 +520,17 @@ export const moveOldPhotos = internalAction({
       if (done) {
         await ctx.runMutation(internal.media.saveMove, { mediaId });
         moved++;
-      } else console.error(`Couldn't move ${mediaId}: ${response?.status}`);
+      } else {
+        console.error(`Couldn't move ${mediaId}: ${response?.status}`);
+        failed++;
+      }
     }
     if (next)
       await ctx.scheduler.runAfter(MINUTE, internal.media.moveOldPhotos, {
         before,
         cursor: next,
       });
-    return { moved, failed: ids.length - moved };
+    return { moved, failed };
   },
 });
 
@@ -531,10 +550,23 @@ export const oldPhotos = internalQuery({
       if (
         media.purpose !== "message" &&
         media.status === "attached" &&
-        !(await findMove(ctx, media._id))
+        !(await findMove(ctx, media._id))?.movedAt
       )
         ids.push(media._id);
     return { ids, next: isDone ? null : continueCursor };
+  },
+});
+
+/** Notes that a photo is about to move. False if there's nothing to move. */
+export const startMove = internalMutation({
+  args: { mediaId: v.id("media") },
+  returns: v.boolean(),
+  handler: async (ctx, { mediaId }) => {
+    const media = await ctx.db.get("media", mediaId);
+    if (media?.status !== "attached") return false;
+    const move = await findMove(ctx, mediaId);
+    if (!move) await ctx.db.insert("mediaMoves", { mediaId });
+    return !move?.movedAt;
   },
 });
 
@@ -542,10 +574,11 @@ export const saveMove = internalMutation({
   args: { mediaId: v.id("media") },
   returns: v.null(),
   handler: async (ctx, { mediaId }) => {
-    if (!(await ctx.db.get("media", mediaId)))
-      await deleteFile(ctx, movedPublicIdFor(mediaId));
-    else if (!(await findMove(ctx, mediaId)))
-      await ctx.db.insert("mediaMoves", { mediaId });
+    const move = await findMove(ctx, mediaId);
+    if (move)
+      await ctx.db.patch("mediaMoves", move._id, { movedAt: Date.now() });
+    // Removed during the move.
+    else await deleteFile(ctx, movedPublicIdFor(mediaId));
     return null;
   },
 });

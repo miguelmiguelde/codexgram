@@ -21,6 +21,9 @@ const maxEmpty = 4;
  * Gets tokens for Convex, which stops asking for good after two empty answers.
  * Lost connections are retried for as long as the session lasts. A refusal
  * that won't change is reported instead, so the member can act on it.
+ *
+ * Only the newest request keeps asking. An older one that's still trying stops,
+ * and resolves to whatever the newest gets.
  */
 export function createTokenFetcher({
   getToken,
@@ -29,13 +32,23 @@ export function createTokenFetcher({
   onProblem,
   wait = sleep,
 }: Options) {
-  return async function fetchToken(skipCache: boolean) {
+  let turn = 0;
+  let newest: Promise<string | null>;
+
+  return function fetchToken(skipCache: boolean) {
+    newest = ask(skipCache, ++turn);
+    return newest;
+  };
+
+  async function ask(skipCache: boolean, own: number): Promise<string | null> {
     let empty = 0;
     for (let delay = 1000; isActive(); delay = Math.min(delay * 2, 30000)) {
+      if (own !== turn) return newest;
       try {
         const token = await getToken(skipCache || empty > 0);
         // Whatever arrives after the session ended belongs to nobody.
         if (!isActive()) return null;
+        if (own !== turn) return newest;
         if (token) {
           onProblem(undefined);
           return token;
@@ -46,6 +59,7 @@ export function createTokenFetcher({
         }
       } catch (error) {
         if (!isActive()) return null;
+        if (own !== turn) return newest;
         if (isPermanent(error)) {
           console.warn("Clerk refused a token for Convex.", error);
           onProblem("failed");
@@ -56,7 +70,7 @@ export function createTokenFetcher({
       await wait(delay);
     }
     return null;
-  };
+  }
 }
 
 /** Clerk's 4xx answers don't change by asking again, except rate limits. */

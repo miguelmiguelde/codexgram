@@ -18,10 +18,10 @@ export default defineConfig({
         },
       },
       {
-        // Everything that can go wrong without a phone. The modules under test
-        // avoid React Native on purpose.
+        // Everything that can go wrong without a phone. Most modules under test
+        // avoid React Native on purpose. components.test.tsx replaces it.
         resolve: { alias: { "@": path.resolve(__dirname, "src") } },
-        test: { name: "app", include: ["tests/app/**/*.test.ts"] },
+        test: { name: "app", include: ["tests/app/**/*.test.{ts,tsx}"] },
       },
     ],
   },

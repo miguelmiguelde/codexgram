@@ -233,13 +233,13 @@ export const photoUrl = internalQuery({
     messageId: v.string(),
     size: v.union(v.literal("chat"), v.literal("chatThumbnail")),
   },
-  returns: v.union(v.string(), v.null()),
+  returns: v.array(v.string()),
   handler: async (ctx, { messageId, size }) => {
     const viewer = await getViewer(ctx);
     const id = ctx.db.normalizeId("messages", messageId);
-    if (!viewer || !id) return null;
+    if (!viewer || !id) return [];
     const message = await ctx.db.get("messages", id);
-    if (!message?.mediaId) return null;
+    if (!message?.mediaId) return [];
     const side = await ctx.db
       .query("conversationMembers")
       .withIndex("by_conversation", (q) =>
@@ -249,7 +249,7 @@ export const photoUrl = internalQuery({
       )
       .unique();
     const media = side && (await ctx.db.get("media", message.mediaId));
-    return media && (await deliveryUrl(media, size));
+    return media ? [await deliveryUrl(media, size)] : [];
   },
 });
 

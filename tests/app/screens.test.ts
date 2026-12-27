@@ -205,30 +205,62 @@ describe("online status", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  function start(beat: (visit: string) => Promise<string>) {
+    let visits = 0;
+    const leave = vi.fn();
+    const heartbeat = startHeartbeat({
+      beat,
+      leave,
+      newVisit: () => `v${++visits}`,
+      interval: 1000,
+    });
+    return { heartbeat, leave };
+  }
+
   test("keeps going after a rejected heartbeat", async () => {
     const beat = vi
       .fn<() => Promise<string>>()
       .mockRejectedValueOnce(new Error("rejected"))
       .mockResolvedValue("token");
-    const heartbeat = startHeartbeat({ beat, leave: () => {}, interval: 1000 });
+    const { heartbeat } = start(beat);
     await vi.advanceTimersByTimeAsync(5000);
     expect(beat.mock.calls.length).toBeGreaterThanOrEqual(3);
     heartbeat.pause();
   });
 
-  test("leaves in the background and returns afterwards", async () => {
-    const beat = vi.fn(async () => "token");
-    const leave = vi.fn();
-    const heartbeat = startHeartbeat({ beat, leave, interval: 1000 });
-    await vi.advanceTimersByTimeAsync(10);
+  test("leaves in the background and returns as a new visit", async () => {
+    const beat = vi.fn(async (visit: string) => `token-${visit}`);
+    const { heartbeat, leave } = start(beat);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(beat.mock.calls).toEqual([["v1"], ["v1"]]);
     heartbeat.pause();
-    expect(leave).toHaveBeenCalledWith("token");
-    const before = beat.mock.calls.length;
+    expect(leave).toHaveBeenCalledWith("token-v1");
     await vi.advanceTimersByTimeAsync(5000);
-    expect(beat).toHaveBeenCalledTimes(before);
+    expect(beat).toHaveBeenCalledTimes(2);
+    // Whenever that goodbye arrives, it can't end this visit.
+    heartbeat.resume();
     heartbeat.resume();
     await vi.advanceTimersByTimeAsync(10);
-    expect(beat.mock.calls.length).toBeGreaterThan(before);
+    expect(beat.mock.calls.slice(2)).toEqual([["v2"]]);
+    expect(leave).toHaveBeenCalledTimes(1);
+    heartbeat.pause();
+  });
+
+  test("a heartbeat answered after leaving ends only its own visit", async () => {
+    let answer!: (token: string) => void;
+    const beat = vi
+      .fn(async (visit: string) => `token-${visit}`)
+      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const { heartbeat, leave } = start(beat);
+    heartbeat.pause();
+    heartbeat.resume();
+    await vi.advanceTimersByTimeAsync(10);
+    answer("token-v1");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(leave.mock.calls).toEqual([["token-v1"]]);
+    expect(beat.mock.calls.slice(1).every(([visit]) => visit === "v2")).toBe(
+      true,
+    );
     heartbeat.pause();
   });
 });

@@ -47,8 +47,10 @@ function useFeedState() {
   );
 
   const homePosts = feed.results.filter((post) => !hidden.has(post.id));
-  // Hiding a whole page would leave nothing to scroll.
-  useLoadUntil(feed, homePosts.length < 3, 10);
+  // Pages can come back empty, or be hidden entirely. The list only asks once
+  // for more, so this keeps going until something appears.
+  const [wanted, setWanted] = useState(3);
+  useLoadUntil(feed, homePosts.length < wanted, 10);
 
   const viewer: Person = me ?? {
     username: user?.username || user?.firstName || "You",
@@ -110,6 +112,7 @@ function useFeedState() {
     takeRecovered,
     feed,
     homePosts,
+    loadMorePosts: () => setWanted(homePosts.length + 3),
     tiles,
     saveProfile,
     hidePost,

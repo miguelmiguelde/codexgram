@@ -97,10 +97,24 @@ export class OutboxQueue {
     return this.enqueue({ ...item, error: undefined });
   };
 
-  discard = (clientId: string) =>
+  /** Deletes a message that wasn't sent. */
+  discard = (clientId: string) => {
+    this.remove(clientId);
+    this.forgetPhoto(clientId);
+  };
+
+  /** Has the photo load from the server, because its file here is gone. */
+  forgetPhoto = (clientId: string) => {
+    if (!(clientId in this.state.sentPhotos)) return;
+    const { [clientId]: _, ...sentPhotos } = this.state.sentPhotos;
+    this.update({ sentPhotos });
+  };
+
+  private remove(clientId: string) {
     this.update({
       items: this.state.items.filter((item) => item.clientId !== clientId),
     });
+  }
 
   private enqueue(item: Outgoing) {
     const { clientId, to } = item;
@@ -123,7 +137,7 @@ export class OutboxQueue {
             await this.prepare({ ...item, mediaId: undefined }),
           );
         }
-        this.discard(clientId);
+        this.remove(clientId);
       } catch (error) {
         this.change(clientId, { error: errorMessage(error) });
       }

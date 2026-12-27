@@ -57,7 +57,7 @@ function Chat({ id }: { id: string | null }) {
     id ? { profileId: id } : "skip",
     { initialNumItems: 30 },
   );
-  const { items, sentPhotos, send, retry, discard } = useOutbox();
+  const { items, sentPhotos, send, retry, discard, forgetPhoto } = useOutbox();
   const { width } = useWindowDimensions();
   const s = Math.max(0.87, Math.min(width / 426, 1.12));
   const now = useNow();
@@ -113,6 +113,7 @@ function Chat({ id }: { id: string | null }) {
         photo: item.photo && {
           ratio: item.photo.width / item.photo.height || 1,
           uri: item.photo.uri,
+          onMissing: () => forgetPhoto(item.clientId),
           progress: item.error ? undefined : item.progress,
         },
         createdAt: item.createdAt,
@@ -128,6 +129,7 @@ function Chat({ id }: { id: string | null }) {
         ...row.photo,
         messageId: row.id,
         uri: row.clientId && sentPhotos[row.clientId],
+        onMissing: () => row.clientId && forgetPhoto(row.clientId),
       },
       onOpenPhoto: () => openPhoto({ message: row.id, client: row.clientId }),
     })),

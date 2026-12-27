@@ -1,6 +1,6 @@
 import { Image } from "expo-image";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import type { Upload } from "./use-publishing";
+import type { Upload } from "./publish-queue";
 
 type Props = {
   upload: Upload;

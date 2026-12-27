@@ -36,6 +36,6 @@ export function useOutbox() {
   const queue = useContext(OutboxContext);
   if (!queue) throw new Error("Missing OutboxProvider");
   const state = useSyncExternalStore(queue.subscribe, queue.getState);
-  const { send, retry, discard } = queue;
-  return { ...state, send, retry, discard };
+  const { send, retry, discard, forgetPhoto } = queue;
+  return { ...state, send, retry, discard, forgetPhoto };
 }
