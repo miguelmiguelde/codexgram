@@ -119,6 +119,11 @@ function Chat({ id }: { id: string | null }) {
         createdAt: item.createdAt,
         sending: !item.error,
         onFailed: item.error ? () => showFailed(item) : undefined,
+        // Later messages wait for a photo, so a stuck one must not be final.
+        onCancelUpload:
+          item.photo && !item.error && !item.delivering
+            ? () => discard(item.clientId)
+            : undefined,
         onOpenPhoto: () => openPhoto({ client: item.clientId }),
       })),
     // The same key as while sending, so the bubble doesn't remount.

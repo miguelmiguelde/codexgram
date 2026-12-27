@@ -14,6 +14,8 @@ export type BubbleMessage = {
   sending?: boolean;
   /** Offers to retry or delete a message that wasn't sent. */
   onFailed?: () => void;
+  /** Offered until a photo is ready and its message is being delivered. */
+  onCancelUpload?: () => void;
   onOpenPhoto?: () => void;
 };
 
@@ -27,6 +29,7 @@ type Props = {
 
 export function Bubble({ message, sender, scale: s, day }: Props) {
   const { outgoing, text, photo, createdAt, sending, onFailed } = message;
+  const { onCancelUpload } = message;
   const status = onFailed
     ? "Not sent. Tap for options."
     : sending
@@ -99,16 +102,35 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
             )}
           </View>
         </View>
-        <Text
-          style={{
-            fontSize: 14 * s,
-            color: onFailed ? "#d3183a" : "#585b70",
-            marginTop: 5 * s,
-            marginHorizontal: 55 * s,
-          }}
+        <View
+          style={[
+            styles.status,
+            { gap: 10 * s, marginTop: 5 * s, marginHorizontal: 55 * s },
+          ]}
         >
-          {status}
-        </Text>
+          <Text
+            style={{
+              flexShrink: 1,
+              fontSize: 14 * s,
+              color: onFailed ? "#d3183a" : "#585b70",
+            }}
+          >
+            {status}
+          </Text>
+          {onCancelUpload && (
+            <Pressable
+              testID="cancel-upload"
+              accessibilityRole="button"
+              hitSlop={{ top: 12, bottom: 16, left: 6, right: 12 }}
+              onPress={onCancelUpload}
+              style={({ pressed }) => pressed && { opacity: 0.5 }}
+            >
+              <Text style={[styles.cancel, { fontSize: 14 * s }]}>
+                Cancel upload
+              </Text>
+            </Pressable>
+          )}
+        </View>
       </Pressable>
     </View>
   );
@@ -117,5 +139,7 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
 const styles = StyleSheet.create({
   day: { textAlign: "center", color: "#585b70", fontWeight: "500" },
   message: { marginBottom: 19 },
+  status: { flexDirection: "row", alignItems: "center" },
+  cancel: { color: "#5149ee", fontWeight: "600" },
   pair: { width: "100%", alignItems: "center" },
 });

@@ -13,6 +13,8 @@ export type Outgoing = {
   /** Set once the photo is stored, so a retry doesn't send it again. */
   mediaId?: Id<"media">;
   createdAt: number;
+  /** While true it can't be discarded. The server may have it already. */
+  delivering?: boolean;
   error?: string;
 };
 
@@ -77,8 +79,6 @@ export class OutboxQueue {
   private listeners = new Set<() => void>();
   /** The last message in line for each person who has any. */
   private lastTurn = new Map<Id<"profiles">, Promise<void>>();
-  /** Messages being delivered. The server may have them already. */
-  private delivering = new Set<string>();
   /** Stops each message that's on its way. */
   private running = new Map<string, AbortController>();
   /** Photos that are open. */
@@ -131,11 +131,11 @@ export class OutboxQueue {
   };
 
   /**
-   * Deletes a message that wasn't sent, also if a retry has just started. Once
-   * it's being delivered it's too late, and it stays until that's settled.
+   * Deletes a message that wasn't sent, or cancels one on its way. Once it's
+   * being delivered it's too late, and it stays until that's settled.
    */
   discard = (clientId: string) => {
-    if (this.delivering.has(clientId)) return;
+    if (this.find(clientId)?.delivering) return;
     // Its upload may be stuck, and later messages are waiting for it.
     this.running.get(clientId)?.abort();
     this.update({
@@ -216,11 +216,12 @@ export class OutboxQueue {
     mediaId?: Id<"media">,
   ) {
     this.stopIfDiscarded(clientId);
-    this.delivering.add(clientId);
+    this.change(clientId, { delivering: true });
     try {
       return await this.server.deliver({ clientId, to, text, mediaId });
-    } finally {
-      this.delivering.delete(clientId);
+    } catch (error) {
+      this.change(clientId, { delivering: false });
+      throw error;
     }
   }
 
