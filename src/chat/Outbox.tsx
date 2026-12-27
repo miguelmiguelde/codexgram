@@ -20,8 +20,8 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
   const [queue] = useState(
     () =>
       new OutboxQueue({
-        upload: (photo, to, onProgress) =>
-          send(photo, { purpose: "message", to }, onProgress),
+        upload: (photo, to, onProgress, signal) =>
+          send(photo, { purpose: "message", to }, onProgress, signal),
         verify,
         deliver,
         newId: randomUUID,
@@ -36,6 +36,6 @@ export function useOutbox() {
   const queue = useContext(OutboxContext);
   if (!queue) throw new Error("Missing OutboxProvider");
   const state = useSyncExternalStore(queue.subscribe, queue.getState);
-  const { send, retry, discard, forgetPhoto } = queue;
-  return { ...state, send, retry, discard, forgetPhoto };
+  const { send, retry, discard, forgetPhoto, hold } = queue;
+  return { ...state, send, retry, discard, forgetPhoto, hold };
 }

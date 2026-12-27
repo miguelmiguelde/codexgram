@@ -30,6 +30,8 @@ export class PublishQueue {
   private items: readonly Upload[] = [];
   private listeners = new Set<() => void>();
   private keys = 0;
+  /** Posts being created. The server may have them already. */
+  private creating = new Set<string>();
 
   constructor(private server: Server) {}
 
@@ -57,26 +59,48 @@ export class PublishQueue {
     return this.run(item);
   };
 
-  discard = (key: string) =>
+  /**
+   * Gives up a post, also if a retry has just started. Once it's being created
+   * it's too late, and it stays in the list until that succeeds or fails.
+   */
+  discard = (key: string) => {
+    if (!this.creating.has(key)) this.remove(key);
+  };
+
+  private remove(key: string) {
     this.update(this.items.filter((item) => item.key !== key));
+  }
 
   private async run({ key, photo, caption, mediaId: earlier }: Upload) {
+    // The error reaches nobody, because the post is no longer in the list.
+    const stopIfDiscarded = () => {
+      if (!this.items.some((item) => item.key === key))
+        throw new Error("Discarded");
+    };
     try {
       const mediaId = await preparePhoto({
         mediaId: earlier,
         verify: this.server.verify,
         upload: () => {
+          stopIfDiscarded();
           this.change(key, { mediaId: undefined, progress: 0 });
           return this.server.upload(photo, (progress) =>
             this.change(key, { progress }),
           );
         },
-        onUploaded: (mediaId) => this.change(key, { mediaId, progress: 1 }),
+        onUploaded: (mediaId) => {
+          stopIfDiscarded();
+          this.change(key, { mediaId, progress: 1 });
+        },
       });
+      stopIfDiscarded();
+      this.creating.add(key);
       await this.server.create({ mediaId, caption });
-      this.discard(key);
+      this.remove(key);
     } catch (error) {
       this.change(key, { error: errorMessage(error) });
+    } finally {
+      this.creating.delete(key);
     }
   }
 

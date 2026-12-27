@@ -25,11 +25,18 @@ const photos = (
     const [, kind, id, size] = new URL(request.url).pathname.split("/");
     const urls = await find(ctx, id, size);
     if (!urls.length) return refuse(404);
-    let image = await fetch(urls[0]);
-    for (const url of urls.slice(1)) if (!image.ok) image = await fetch(url);
-    if (!image.ok) {
+    let image: Response | undefined;
+    for (const url of urls) {
+      // A lost connection to one address says nothing about the next.
+      image = await fetch(url).catch(() => undefined);
+      if (image?.ok) break;
+    }
+    if (!image?.ok) {
       // Not the URL, which would open the photo for anyone reading the logs.
-      console.error(`Photo ${kind}/${id} failed: ${image.status}`);
+      // An error could contain it too.
+      console.error(
+        `Photo ${kind}/${id} failed: ${image?.status ?? "no connection"}`,
+      );
       return refuse(502);
     }
     return new Response(image.body, {

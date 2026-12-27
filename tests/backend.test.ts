@@ -274,6 +274,29 @@ describe("an interrupted move of old photos", () => {
     expect(await move()).toEqual({ moved: 0, failed: 0 });
   });
 
+  test("keeps it visible when the old address can't be reached", async () => {
+    const { ana, photo, rules, newFile } = await interrupted();
+    rules.push((method, id) => {
+      if (method === "deliver" && id !== newFile)
+        throw new Error("connection lost");
+      return undefined;
+    });
+    expect((await ana.as.fetch(photo)).status).toBe(200);
+  });
+
+  test("answers with an error, and logs no link, if neither can be", async () => {
+    const { ana, photo, rules } = await interrupted();
+    const log = vi.spyOn(console, "error");
+    log.mockClear();
+    rules.push(() => {
+      throw new Error("failed: https://res.cloudinary.com/secret");
+    });
+    expect((await ana.as.fetch(photo)).status).toBe(502);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(String(log.mock.calls)).toContain("no connection");
+    expect(String(log.mock.calls)).not.toContain("cloudinary.com");
+  });
+
   test("leaves no file behind when the post is deleted", async () => {
     const { t, ana, id, files, newFile } = await interrupted();
     expect([...files]).toEqual([newFile]);
@@ -491,6 +514,35 @@ describe("comments", () => {
   });
 });
 
+/** Reads a feed page, and splits it when the app's pagination hook would. */
+function likeTheApp({ as }: { as: ReturnType<typeof backend>["t"] | object }) {
+  const { query } = as as ReturnType<typeof backend>["t"];
+  type Opts = ReturnType<typeof page>["paginationOpts"] & {
+    endCursor?: string;
+  };
+  async function load(paginationOpts: Opts): Promise<string[]> {
+    if (++load.requests > 60) throw new Error("Splitting never ended");
+    const result = await query(api.posts.feed, { paginationOpts });
+    const { pageStatus, splitCursor, continueCursor } = result as {
+      pageStatus?: string;
+      splitCursor?: string;
+      continueCursor: string;
+    };
+    if (pageStatus !== "SplitRequired" || !splitCursor)
+      return result.page.map(({ caption }) => caption);
+    return [
+      ...(await load({ ...paginationOpts, endCursor: splitCursor })),
+      ...(await load({
+        ...paginationOpts,
+        cursor: splitCursor,
+        endCursor: continueCursor,
+      })),
+    ];
+  }
+  load.requests = 0;
+  return load;
+}
+
 describe("long lists", () => {
   test("the feed includes the first of 201 followed accounts", async () => {
     const { t, join, seedProfiles, seedFollows } = backend();
@@ -548,6 +600,109 @@ describe("long lists", () => {
     // Each page looks through a limited number of posts.
     expect(pages).toBeGreaterThan(1);
   });
+
+  test("a page never has to be split at its own end", async () => {
+    const { t, join, seedProfiles, seedFollows } = backend();
+    const [ana, cat] = [await join("ana"), await join("cat")];
+    const others = await seedProfiles(1001);
+    await seedFollows(others.map((id) => [ana.id, id]));
+    const mediaId = await t.run((ctx) =>
+      ctx.db.insert("media", {
+        ownerId: cat.id,
+        purpose: "post",
+        status: "attached",
+      }),
+    );
+    const seedPosts = (authorId: Id<"profiles">, count: number) =>
+      t.run(async (ctx) => {
+        for (let i = 0; i < count; i++)
+          await ctx.db.insert("posts", {
+            authorId,
+            mediaId,
+            caption: authorId === cat.id ? "stranger" : "followed",
+            likeCount: 0,
+            commentCount: 0,
+          });
+      });
+    const load = likeTheApp(ana);
+
+    await seedPosts(others[0], 1);
+    // The only match is the last post that one page may look at.
+    await seedPosts(cat.id, 349);
+    const first = { numItems: 10, cursor: null };
+    expect(await load(first)).toEqual(["followed"]);
+    expect(load.requests).toBe(1);
+
+    // The same page once others have posted, up to its larger limit and beyond.
+    const { continueCursor } = await ana.as.query(api.posts.feed, {
+      paginationOpts: first,
+    });
+    for (const more of [350, 700]) {
+      await seedPosts(cat.id, more);
+      load.requests = 0;
+      expect(await load({ ...first, endCursor: continueCursor })).toEqual([
+        "followed",
+      ]);
+    }
+  });
+
+  // At most as many as can be merged, and one more than that.
+  test.each([
+    [1000, 600],
+    [1001, 1000],
+  ])(
+    "with %i follows, a live page that grew by %i stays within Convex's limits",
+    async (count, more) => {
+      const { t, join, seedProfiles, seedFollows } = backend({
+        transactionLimits: true,
+      });
+      const ana = await join("ana");
+      const others: Id<"profiles">[] = [];
+      for (let i = 0; i < count; i += 250)
+        others.push(...(await seedProfiles(Math.min(250, count - i), `p${i}_`)));
+      await seedFollows(others.map((id) => [ana.id, id]));
+      let posted = 0;
+      /** Each by someone else, which costs the most to show. */
+      const seedPosts = (number: number) =>
+        t.run(async (ctx) => {
+          for (let i = 0; i < number; i++) {
+            const authorId = others[posted % count];
+            const mediaId = await ctx.db.insert("media", {
+              ownerId: authorId,
+              purpose: "post",
+              status: "attached",
+            });
+            await ctx.db.insert("posts", {
+              authorId,
+              mediaId,
+              caption: String(posted++),
+              likeCount: 0,
+              commentCount: 0,
+            });
+          }
+        });
+      await seedPosts(30);
+      const load = likeTheApp(ana);
+      const newest = await ana.as.query(api.posts.feed, page(10));
+      // The second page, with everyone's posts between two cursors.
+      const { continueCursor } = await ana.as.query(
+        api.posts.feed,
+        page(10, newest.continueCursor),
+      );
+      for (let i = 0; i < more; i += 100) await seedPosts(100);
+      const captions = await load({
+        numItems: 10,
+        cursor: null,
+        endCursor: continueCursor,
+      });
+      // All that were there and all that came since, each once and in order.
+      expect(captions).toEqual(
+        Array.from({ length: more + 20 }, (_, i) => String(more + 29 - i)),
+      );
+      expect(await load({ numItems: 1000, cursor: null })).not.toEqual([]);
+    },
+    30_000,
+  );
 
   test("the follow limit is enforced and explained, and unfollowing still works", async () => {
     const { t, join } = backend();

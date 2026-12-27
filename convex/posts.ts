@@ -16,8 +16,14 @@ import { postView, viewsFor } from "./model/views";
 import schema from "./schema";
 
 const maxCaption = 500;
+// Convex allows 4,096 index ranges in one query. Showing a post takes up to 4:
+// its author, whether they're followed, its photo and the viewer's like.
+// Merging takes 3 for each account when a page has a start and an end, so 1,001
+// accounts leave room for about 270 posts.
+const maxMerged = 100;
 // How many posts one page may look through for someone who follows very many.
-const maxScanned = 500;
+// That takes 1 each on top, for up to twice as many posts.
+const maxScanned = 350;
 const nothing = { page: [], isDone: true, continueCursor: "" };
 
 /** The member's own posts and those of accounts they follow, newest first. */
@@ -32,6 +38,8 @@ export const feed = query({
       .withIndex("by_follower", (q) => q.eq("followerId", viewer._id))
       .order("desc")
       .take(maxFollowing + 1);
+    // Set on pages that are already on a phone. They grow with new posts.
+    const { endCursor } = paginationOpts;
     let result;
     if (follows.length <= maxFollowing) {
       const authors = [viewer._id, ...follows.map((row) => row.followingId)];
@@ -43,7 +51,7 @@ export const feed = query({
             .order("desc"),
         ),
         ["_creationTime"],
-      ).paginate(paginationOpts);
+      ).paginate({ ...paginationOpts, maximumRowsRead: maxMerged });
     } else {
       // Follows from before the limit are too many to merge, so this goes
       // through everyone's posts instead. A page can come back short, or empty
@@ -60,8 +68,23 @@ export const feed = query({
           }
           return shown;
         })
-        .paginate({ ...paginationOpts, maximumRowsRead: maxScanned });
+        .paginate({
+          ...paginationOpts,
+          // A page that's already on a phone has room to grow.
+          maximumRowsRead: endCursor ? 2 * maxScanned : maxScanned,
+        });
     }
+    // The helper asks for a split whenever it reaches the limit. A page that got
+    // to its end doesn't need one, and if its only post is the last one it read,
+    // the phone would split it at that end over and over.
+    if (
+      result.pageStatus === "SplitRequired" &&
+      (!endCursor || result.continueCursor === endCursor)
+    )
+      result = { ...result, pageStatus: undefined, splitCursor: undefined };
+    // One that didn't is split up to where it ends, not to where this stopped
+    // reading, or the posts between the two would be missing.
+    else if (endCursor) result = { ...result, continueCursor: endCursor };
     return {
       ...result,
       page: await viewsFor(ctx, viewer._id).posts(result.page),

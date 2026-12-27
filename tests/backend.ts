@@ -50,9 +50,9 @@ export function fakeCloudinary() {
   return { files, calls, rules };
 }
 
-export function backend() {
+export function backend({ transactionLimits = false } = {}) {
   const cloudinary = fakeCloudinary();
-  const t = convexTest(schema, modules);
+  const t = convexTest({ schema, modules, transactionLimits });
   rateLimiter.register(t);
   presence.register(t);
   let sent = 0;

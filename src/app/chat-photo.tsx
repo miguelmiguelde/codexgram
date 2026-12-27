@@ -3,13 +3,19 @@ import { PhotoViewer } from "@/feed/PhotoViewer";
 import { useMemberPhoto } from "@/photos/MemberPhoto";
 import { routeId } from "@/route-id";
 import { useLocalSearchParams } from "expo-router";
+import { useEffect } from "react";
 
 /** `message` once it's delivered, `client` for one sent from this phone. */
 export default function ChatPhotoViewer() {
   const params = useLocalSearchParams<{ message?: string; client?: string }>();
-  const message = routeId(params.message);
-  const { sentPhotos, forgetPhoto } = useOutbox();
+  const { items, sentPhotos, delivered, forgetPhoto, hold } = useOutbox();
   const client = typeof params.client === "string" ? params.client : "";
+  // The outbox only remembers the latest photos, and this one while it's open.
+  useEffect(() => hold(client), [hold, client]);
+  // One opened while sending gets its message once that's delivered.
+  const message = routeId(params.message) ?? routeId(delivered[client]);
+  // Without its file, it can be shown as soon as it arrives.
+  const sending = items.some((item) => item.clientId === client && !item.error);
   const local: string | undefined = sentPhotos[client];
   const remote = useMemberPhoto(
     local || !message ? undefined : `/chat-photos/${message}/full`,
@@ -19,7 +25,7 @@ export default function ChatPhotoViewer() {
     <PhotoViewer
       fallback="/messages"
       photo={
-        remote.failed || (!local && !message)
+        remote.failed || (!local && !message && !sending)
           ? null
           : source
             ? {

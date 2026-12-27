@@ -70,4 +70,55 @@ describe("sharing a post", () => {
     await queue.retry(key);
     expect(posts.size).toBe(0);
   });
+
+  test("discarding while a retry uploads publishes nothing", async () => {
+    const { queue, server, posts } = setup();
+    server.upload.mockRejectedValueOnce(new Error("offline"));
+    await queue.publish(newPhoto(), "hi");
+    const [{ key }] = queue.getItems();
+    let finish!: (mediaId: Id<"media">) => void;
+    server.upload.mockReturnValueOnce(
+      new Promise((resolve) => (finish = resolve)),
+    );
+    const retried = queue.retry(key);
+    queue.discard(key);
+    finish("late" as Id<"media">);
+    await retried;
+    expect(server.verify).not.toHaveBeenCalled();
+    expect(posts.size).toBe(0);
+    expect(queue.getItems()).toEqual([]);
+  });
+
+  test("discarding while a retry is checked publishes nothing", async () => {
+    const { queue, server, posts } = setup();
+    server.create.mockRejectedValueOnce(new Error("offline"));
+    await queue.publish(newPhoto(), "hi");
+    const [{ key }] = queue.getItems();
+    let finish!: (value: null) => void;
+    server.verify.mockReturnValueOnce(
+      new Promise((resolve) => (finish = resolve)),
+    );
+    const retried = queue.retry(key);
+    queue.discard(key);
+    finish(null);
+    await retried;
+    expect(posts.size).toBe(0);
+  });
+
+  test("a post already being created stays in the list until it's settled", async () => {
+    const { queue, server } = setup();
+    let fail!: (error: Error) => void;
+    server.create.mockReturnValueOnce(
+      new Promise((_, reject) => (fail = reject)),
+    );
+    const published = queue.publish(newPhoto(), "hi");
+    await vi.waitFor(() => expect(server.create).toHaveBeenCalled());
+    const [{ key }] = queue.getItems();
+    queue.discard(key);
+    expect(queue.getItems()).toHaveLength(1);
+    fail(new Error("offline"));
+    await published;
+    queue.discard(key);
+    expect(queue.getItems()).toEqual([]);
+  });
 });

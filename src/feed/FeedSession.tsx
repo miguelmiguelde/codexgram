@@ -1,5 +1,5 @@
 import type { Details } from "@/account/EditProfile";
-import { useLoadUntil } from "@/use-load-until";
+import { useLoadOnDemand } from "@/use-load-until";
 import { useUser } from "@clerk/expo";
 import { preparePhoto } from "@/photos/prepare";
 import {
@@ -47,10 +47,10 @@ function useFeedState() {
   );
 
   const homePosts = feed.results.filter((post) => !hidden.has(post.id));
-  // Pages can come back empty, or be hidden entirely. The list only asks once
-  // for more, so this keeps going until something appears.
-  const [wanted, setWanted] = useState(3);
-  useLoadUntil(feed, homePosts.length < wanted, 10);
+  const loadMorePosts = useLoadOnDemand(feed, homePosts.length, {
+    atLeast: 3,
+    count: 10,
+  });
 
   const viewer: Person = me ?? {
     username: user?.username || user?.firstName || "You",
@@ -112,7 +112,7 @@ function useFeedState() {
     takeRecovered,
     feed,
     homePosts,
-    loadMorePosts: () => setWanted(homePosts.length + 3),
+    loadMorePosts,
     tiles,
     saveProfile,
     hidePost,
