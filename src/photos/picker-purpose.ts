@@ -7,27 +7,41 @@ export type PickerPurpose = { userId: string } & (
   | { kind: "chat"; to: string; draft?: string }
 );
 
-/** What a message already had when more photos were being chosen for it. */
-export type ChatDraft = { text: string; photos: ImagePickerAsset[] };
+export type Unsent = { text: string; photos: ImagePickerAsset[] };
+
+/**
+ * What a message already had when more photos were being chosen for it, and the
+ * other unsent messages the chat was holding.
+ */
+export type ChatDraft = Unsent & { held?: Unsent[] };
+
+export const isEmpty = ({ text, photos }: Unsent) =>
+  !text.trim() && !photos.length;
 
 /** Reads a saved draft. Null if it's damaged or not the one with this ID. */
 export function parseDraft(saved: string, id: string): ChatDraft | null {
   try {
-    const { draft, text, photos } = JSON.parse(saved);
-    if (draft !== id || typeof text !== "string" || !Array.isArray(photos))
-      return null;
-    return {
-      text,
-      photos: photos.filter(
-        (photo) =>
-          typeof photo?.uri === "string" &&
-          typeof photo.width === "number" &&
-          typeof photo.height === "number",
-      ),
-    };
+    const { draft, held, ...message } = JSON.parse(saved);
+    const unsent = draft === id ? parseUnsent(message) : null;
+    if (!unsent || !Array.isArray(held)) return unsent;
+    return { ...unsent, held: held.map(parseUnsent).filter((one) => !!one) };
   } catch {
     return null;
   }
+}
+
+function parseUnsent(saved: Partial<Unsent> | null): Unsent | null {
+  const { text, photos } = saved ?? {};
+  if (typeof text !== "string" || !Array.isArray(photos)) return null;
+  return {
+    text,
+    photos: photos.filter(
+      (photo) =>
+        typeof photo?.uri === "string" &&
+        typeof photo.width === "number" &&
+        typeof photo.height === "number",
+    ),
+  };
 }
 
 /** What an interrupted choice adds to a message, without repeating a photo. */

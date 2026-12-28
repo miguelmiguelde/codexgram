@@ -1,4 +1,5 @@
 import { Bubble, type BubbleMessage } from "@/chat/Bubble";
+import { HeldDraft } from "@/chat/HeldDraft";
 import { useOutbox } from "@/chat/Outbox";
 import type { Outgoing } from "@/chat/outbox-queue";
 import { dayAbove, mergeMessages, newestSeen } from "@/chat/timeline";
@@ -14,7 +15,7 @@ import {
   type Photo,
   type PickerPurpose,
 } from "@/photos/picker";
-import { addPhotos } from "@/photos/picker-purpose";
+import { addPhotos, isEmpty, type Unsent } from "@/photos/picker-purpose";
 import type { Recovered } from "@/photos/use-recovered-photo";
 import { routeId } from "@/route-id";
 import { useSessionState } from "@/session/ConvexSession";
@@ -26,7 +27,13 @@ import { Image } from "expo-image";
 import { router, useIsFocused, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SymbolView } from "expo-symbols";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -93,6 +100,9 @@ function Chat({ id }: { id: string | null }) {
   // has what the message had before.
   const [asked, setAsked] = useState<string>();
   const choosing = useRef(false);
+  const [isChoosing, setIsChoosing] = useState(false);
+  // Unsent messages from before the one being written. They're never mixed.
+  const [held, setHeld] = useState<Unsent[]>([]);
   // Android may have closed the app while the member was choosing photos.
   const rescued =
     recovered?.purpose.kind === "chat" && recovered.purpose.to === id
@@ -103,11 +113,36 @@ function Chat({ id }: { id: string | null }) {
     setUsed(rescued);
     const { purpose, draft: before } = rescued;
     if (!(purpose.kind === "chat" && purpose.draft && purpose.draft === asked)) {
-      changePhotos((now) =>
-        addPhotos(before?.photos ?? [], now, rescued.photos),
+      const older = {
+        text: before?.text ?? "",
+        photos: addPhotos(before?.photos ?? [], rescued.photos),
+      };
+      // Photos that are still being chosen belong to a newer message too.
+      const isFree = !isChoosing && isEmpty({ text: draft, photos });
+      if (isFree) {
+        setDraft(older.text);
+        changePhotos(() => older.photos);
+      }
+      setHeld((now) =>
+        [...now, ...(isFree ? [] : [older]), ...(before?.held ?? [])].filter(
+          (one) => !isEmpty(one),
+        ),
       );
-      setDraft((now) => now || (before?.text ?? ""));
     }
+  }
+  // What's there when a dialog is answered, not when it was opened.
+  const latest = useRef({ draft, photos, held });
+  useLayoutEffect(() => void (latest.current = { draft, photos, held }));
+
+  /** Brings back a message, and sets aside the one that's being written. */
+  function restore() {
+    // The photos being chosen are for the current one.
+    if (isChoosing) return;
+    const [{ text, photos: before }, ...others] = held;
+    const current = { text: draft, photos };
+    setHeld(isEmpty(current) ? others : [...others, current]);
+    setDraft(text);
+    changePhotos(() => before);
   }
   useEffect(() => {
     if (rescued) takeRecovered();
@@ -195,6 +230,7 @@ function Chat({ id }: { id: string | null }) {
   ) {
     // A second tap before the gallery covers the button isn't another choice.
     if (!person || !userId || choosing.current) return;
+    const { draft, photos, held } = latest.current;
     const left = maxPhotos - photos.length;
     if (left <= 0) {
       Alert.alert(
@@ -206,15 +242,17 @@ function Chat({ id }: { id: string | null }) {
     const id = randomUUID();
     setAsked(id);
     choosing.current = true;
+    setIsChoosing(true);
     try {
       const picked = await choose(
         { kind: "chat", to: person.id, userId, draft: id },
         left,
-        { text: draft, photos },
+        { text: draft, photos, ...(held.length && { held }) },
       );
       if (picked.length) changePhotos((now) => [...now, ...picked]);
     } finally {
       choosing.current = false;
+      setIsChoosing(false);
     }
   }
   const fromGallery = () => attach(pickPhotos);
@@ -341,6 +379,16 @@ function Chat({ id }: { id: string | null }) {
               keyboardShouldPersistTaps="handled"
               style={{ flex: 1 }}
             />
+            {thread.canSend && held.length > 0 && (
+              <HeldDraft
+                message={held[0]}
+                scale={s}
+                onRestore={restore}
+                onDelete={() =>
+                  setHeld((now) => now.filter((one) => one !== held[0]))
+                }
+              />
+            )}
             <View
               style={[
                 styles.composer,

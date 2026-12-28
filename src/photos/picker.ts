@@ -15,11 +15,13 @@ import {
 } from "./picker-lock";
 import {
   cameraOpenedAt,
+  isEmpty,
   newestSince,
   parseDraft,
   parsePurpose,
   type ChatDraft,
   type PickerPurpose,
+  type Unsent,
 } from "./picker-purpose";
 
 export type Photo = ImagePicker.ImagePickerAsset;
@@ -53,6 +55,17 @@ export function forgetPicker() {
   });
 }
 
+/**
+ * Drops a choice that someone else left. True if this member has one, which is
+ * still to be recovered. Only to be called in turn, before any new choice.
+ */
+export async function forgetOthers(userId: string) {
+  const saved = await SecureStore.getItemAsync(key);
+  if (saved && parsePurpose(saved, userId)) return true;
+  await clearSaved();
+  return false;
+}
+
 /** Only to be called in turn, by whoever owns the record. */
 async function clearSaved() {
   try {
@@ -65,25 +78,28 @@ async function clearSaved() {
 }
 
 /** Only Android closes the app. Choosing a photo works without this too. */
-async function keepDraft(draft: string, { text, photos }: ChatDraft) {
+async function keepDraft(draft: string, { text, photos, held }: ChatDraft) {
   if (Platform.OS !== "android") return;
   try {
-    await draftFile().write(JSON.stringify({ draft, text, photos }));
+    await draftFile().write(JSON.stringify({ draft, text, photos, held }));
   } catch (error) {
     console.warn("Couldn't keep the draft", error);
   }
 }
 
-/** The part of a message from before the choice, if its files are still there. */
+/** Without the photos whose files are gone. */
+const withFiles = <T extends Unsent>(message: T): T => ({
+  ...message,
+  photos: message.photos.filter(({ uri }) => new File(uri).exists),
+});
+
+/** What the chat had before the choice. */
 async function savedDraft(id: string) {
   try {
     const draft = parseDraft(await draftFile().text(), id);
-    return (
-      draft && {
-        ...draft,
-        photos: draft.photos.filter(({ uri }) => new File(uri).exists),
-      }
-    );
+    if (!draft?.held) return draft && withFiles(draft);
+    const held = draft.held.map(withFiles).filter((one) => !isEmpty(one));
+    return { ...withFiles(draft), held };
   } catch {
     return null;
   }
@@ -240,7 +256,10 @@ async function collect(): Promise<Found | null> {
     ? undefined
     : await findCameraPhoto(cameraOpenedAt(saved)).catch(() => undefined);
   const photos = taken ? [taken] : chosen.slice(0, maxPhotos);
-  return photos.length || draft?.text || draft?.photos.length
+  return photos.length ||
+    draft?.text ||
+    draft?.photos.length ||
+    draft?.held?.length
     ? { purpose, photos, draft }
     : null;
 }

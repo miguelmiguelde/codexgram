@@ -77,8 +77,40 @@ const wasChecked = (upload: Doc<"uploads"> | null) =>
 async function closeMoves(ctx: MutationCtx, mediaId: Id<"media">) {
   for (const { _id } of await openMovesOf(ctx, mediaId).collect())
     await ctx.db.delete("openMoves", _id);
+}
+
+async function stopTracking(ctx: MutationCtx, mediaId: Id<"media">) {
   const tracked = await findTracked(ctx, mediaId);
   if (tracked) await ctx.db.delete("trackedMoves", tracked._id);
+}
+
+const findDeletion = (ctx: QueryCtx, publicId: string) =>
+  ctx.db
+    .query("mediaDeletions")
+    .withIndex("by_public_id", (q) => q.eq("publicId", publicId))
+    .unique();
+
+/** Everywhere a photo can have been moved to. */
+const destinationsOf = (mediaId: Id<"media">) => [
+  chatPublicIdFor(mediaId),
+  movedPublicIdFor(mediaId),
+];
+
+/**
+ * An older backend could stop looking for a photo at its new address while its
+ * deletion at the first one was still failing. That deletion is then the only
+ * trace of a move that can still finish, so this starts looking again. What the
+ * photo was for is gone, so it looks at both places it can be.
+ */
+async function adoptDeletion(ctx: MutationCtx, mediaId: Id<"media">) {
+  if (await findTracked(ctx, mediaId)) return;
+  if (await ctx.db.get("media", mediaId)) return;
+  await trackMoves(ctx, mediaId, true);
+  const places = destinationsOf(mediaId);
+  const queued = await Promise.all(places.map((id) => findDeletion(ctx, id)));
+  // One that's still queued names the right place, and is kept until it's found.
+  if (queued.some(Boolean)) return;
+  for (const place of places) await deleteFile(ctx, place, moving);
 }
 
 /** Signs one direct upload from the phone to Cloudinary. */
@@ -373,6 +405,7 @@ export const markReady = internalMutation({
     if (!media) await deleteFile(ctx, chatPublicIdFor(mediaId));
     if (media?.status !== "pending") return null;
     await closeMoves(ctx, mediaId);
+    await stopTracking(ctx, mediaId);
     await ctx.db.patch("media", mediaId, { status: "ready", ...details });
     const upload = await findUpload(ctx, mediaId);
     if (upload)
@@ -448,9 +481,11 @@ export async function discard(ctx: MutationCtx, mediaId: Id<"media">) {
     const maybeOpen = media.status === "pending" && wasChecked(upload);
     await trackMoves(ctx, mediaId, maybeOpen);
     await deleteFile(ctx, chatPublicIdFor(mediaId), maybeOpen ? moving : 0);
-  } else if (moved) {
+    return;
+  }
+  await trackMoves(ctx, mediaId, false);
+  if (moved) {
     // One that's still under way could put the file there after a deletion.
-    await trackMoves(ctx, mediaId, false);
     if (!moved.movedAt) await ctx.db.insert("openMoves", { mediaId });
     await deleteFile(
       ctx,
@@ -511,10 +546,7 @@ export const abandon = mutation({
  * there, and its answer must not settle this one.
  */
 async function deleteFile(ctx: MutationCtx, publicId: string, delay = 0) {
-  const queued = await ctx.db
-    .query("mediaDeletions")
-    .withIndex("by_public_id", (q) => q.eq("publicId", publicId))
-    .unique();
+  const queued = await findDeletion(ctx, publicId);
   if (queued) await ctx.db.delete("mediaDeletions", queued._id);
   const id = await ctx.db.insert("mediaDeletions", {
     publicId,
@@ -540,8 +572,12 @@ export const deletionTarget = internalMutation({
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get("mediaDeletions", id);
     if (!row) return null;
-    const { mediaId } = ownerOf(ctx, row.publicId);
-    if (!mediaId || !(await ctx.db.get("media", mediaId))) return row.publicId;
+    const { mediaId, isMoved } = ownerOf(ctx, row.publicId);
+    if (!mediaId || !(await ctx.db.get("media", mediaId))) {
+      // Before asking Cloudinary, so it's kept whatever comes of that.
+      if (mediaId && !isMoved) await adoptDeletion(ctx, mediaId);
+      return row.publicId;
+    }
     console.error(`${row.publicId} is in use, so it wasn't deleted`);
     await ctx.db.delete("mediaDeletions", id);
     return null;
@@ -589,8 +625,10 @@ export const settleDeletion = internalMutation({
     if (!row) return null;
     // A minute, 2, 4, up to a day, for as long as it takes.
     const delay = Math.min(2 ** row.attempts * MINUTE, DAY);
+    const { mediaId, isMoved } = ownerOf(ctx, row.publicId);
+    // One that an older backend had begun.
+    if (mediaId && !isMoved) await adoptDeletion(ctx, mediaId);
     if (!error) {
-      const { mediaId, isMoved } = ownerOf(ctx, row.publicId);
       if (mediaId && isMoved) {
         // An older backend's deletion doesn't say whether it found anything,
         // and one it queued doesn't say whether a move was open.
@@ -607,6 +645,13 @@ export const settleDeletion = internalMutation({
         await closeMoves(ctx, mediaId);
       }
       await ctx.db.delete("mediaDeletions", id);
+      if (mediaId) {
+        const places = [publicIdFor(mediaId), ...destinationsOf(mediaId)];
+        const left = await Promise.all(
+          places.map((place) => findDeletion(ctx, place)),
+        );
+        if (!left.some(Boolean)) await stopTracking(ctx, mediaId);
+      }
       return null;
     }
     console.error(`Deleting ${row.publicId} failed: ${error}`);

@@ -80,86 +80,11 @@ vi.mock("expo-router", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => children,
 }));
-vi.mock("react-native", () => {
-  type Props = { children?: ReactNode; testID?: string };
-  const Box = ({ children, testID }: Props) => (
-    <div data-testid={testID}>{children}</div>
-  );
-  return {
-    ActivityIndicator: Box,
-    KeyboardAvoidingView: Box,
-    ScrollView: Box,
-    Text: Box,
-    View: Box,
-    // Only the innermost one handles a tap, as on a phone.
-    Pressable: ({
-      children,
-      testID,
-      onPress,
-      onLongPress,
-      disabled,
-    }: Props & {
-      onPress?: () => void;
-      onLongPress?: () => void;
-      disabled?: boolean;
-    }) => (
-      <div
-        data-testid={testID}
-        onContextMenu={(event) => {
-          if (!onLongPress) return;
-          event.stopPropagation();
-          onLongPress();
-        }}
-        onClick={(event) => {
-          if (!onPress) return;
-          event.stopPropagation();
-          if (!disabled) onPress();
-        }}
-      >
-        {children}
-      </div>
-    ),
-    TextInput: ({
-      testID,
-      value,
-      onChangeText,
-    }: {
-      testID: string;
-      value: string;
-      onChangeText: (text: string) => void;
-    }) => (
-      <input
-        data-testid={testID}
-        value={value}
-        onChange={(event) => onChangeText(event.target.value)}
-      />
-    ),
-    FlatList: ({
-      data,
-      renderItem,
-      keyExtractor,
-    }: {
-      data: object[];
-      renderItem: (row: { item: object; index: number }) => ReactNode;
-      keyExtractor: (item: object) => string;
-    }) => (
-      <div data-testid="chat-history">
-        {data.map((item, index) => (
-          <div key={keyExtractor(item)}>{renderItem({ item, index })}</div>
-        ))}
-      </div>
-    ),
-    Alert: { alert: (...args: unknown[]) => alert(...args) },
-    AppState: {
-      currentState: "active",
-      addEventListener: () => ({ remove: () => {} }),
-    },
-    Keyboard: { dismiss: () => {} },
-    Platform: { OS: "ios" },
-    StyleSheet: { create: (styles: object) => styles },
-    useWindowDimensions: () => ({ width: 400, height: 800 }),
-  };
-});
+vi.mock("react-native", async () =>
+  (await import("./react-native")).reactNative({
+    alert: (...args) => alert(...args),
+  }),
+);
 
 let root: { render: (node: ReactNode) => void; unmount: () => void };
 const find = (testID: string) =>
@@ -474,15 +399,19 @@ describe("a message recovered after Android closed the app", () => {
     expect(text()).toBe("");
   });
 
-  test("joins what's been added since, without repeating or replacing it", async () => {
+  test("doesn't join what's been added since, or repeat or replace it", async () => {
     pick.mockResolvedValueOnce([file("b"), file("d")]);
     await tap("chat-gallery");
     await type("new text");
     await recover([file("c")], { text: "old", photos: [file("a"), file("b")] });
     expect(text()).toBe("new text");
     await tap("chat-send");
-    expect(sent()).toHaveLength(4);
-    expect(new Set(sent()).size).toBe(4);
+    expect(sent()).toEqual(["file:///b.jpg", "file:///d.jpg"]);
+    upload.mockClear();
+    await tap("held-restore");
+    expect(text()).toBe("old");
+    await tap("chat-send");
+    expect(sent()).toEqual(["file:///a.jpg", "file:///b.jpg", "file:///c.jpg"]);
   });
 
   test("never holds more than 10 photos", async () => {

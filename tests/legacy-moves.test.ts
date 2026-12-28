@@ -40,6 +40,11 @@ async function setup() {
     upgrade: () => void (old = false),
     abandon: (id: Id<"media">) =>
       ana.as.mutation(api.media.abandon, { mediaIds: [id] }),
+    /** Time goes by, with nothing but what was scheduled for it. */
+    async pass(ms: number) {
+      await vi.advanceTimersByTimeAsync(ms);
+      await t.finishInProgressScheduledFunctions();
+    },
     rows: (table: "mediaDeletions" | "openMoves" | "trackedMoves" | "media") =>
       t.run((ctx) => ctx.db.query(table).collect()),
     /** Hours go by, with the sweep that runs in each. */
@@ -232,4 +237,172 @@ test("a photo the old backend had confirmed leaves nothing to look for", async (
   await s.settle();
   for (const table of ["mediaDeletions", "openMoves", "trackedMoves"] as const)
     expect(await s.rows(table)).toEqual([]);
+});
+
+describe("only the first address's deletion is left, still failing", () => {
+  const MINUTE = 60_000;
+  /** Cloudinary answers 503 for the file where it was uploaded. */
+  function failSource(s: Setup, id: Id<"media">) {
+    s.rules.push((method, file) =>
+      method === "destroy" && file === sourceFile(id)
+        ? new Response("", { status: 503 })
+        : undefined,
+    );
+    return () => void (s.rules.length = 0);
+  }
+  /**
+   * Cancelled during the check, whose answer was lost. The old backend looked at
+   * the new address too early, and forgot about it.
+   */
+  async function forgotten() {
+    const s = await checking();
+    await s.abandon(s.id);
+    await s.loseAnswer();
+    const recover = failSource(s, s.id);
+    for (let i = 0; i < 5; i++) await s.pass(MINUTE);
+    expect(s.calls).toContainEqual({ method: "destroy", id: chatFile(s.id) });
+    expect(await s.rows("mediaDeletions")).toMatchObject([
+      { publicId: sourceFile(s.id), lastError: "Cloudinary 503" },
+    ]);
+    return { ...s, recover };
+  }
+  async function expectClean(s: Setup) {
+    expect([...s.files]).toEqual([]);
+    for (const table of ["mediaDeletions", "openMoves", "trackedMoves"] as const)
+      expect(await s.rows(table)).toEqual([]);
+  }
+
+  test("was orphaned by the old backend", async () => {
+    const s = await forgotten();
+    s.land(s.id);
+    s.recover();
+    await s.settle();
+    await s.hours(25);
+    expect([...s.files]).toEqual([chatFile(s.id)]);
+    expect(await s.rows("mediaDeletions")).toEqual([]);
+  });
+
+  test("a move that finishes after the update is cleaned up", async () => {
+    const s = await forgotten();
+    s.upgrade();
+    s.land(s.id);
+    s.recover();
+    await s.settle();
+    await s.hours(25);
+    await expectClean(s);
+  });
+
+  test("also days after the first address was settled", async () => {
+    const s = await forgotten();
+    s.upgrade();
+    s.recover();
+    await s.settle();
+    await s.hours(72);
+    s.land(s.id);
+    await s.hours(25);
+    await expectClean(s);
+  });
+
+  test("also while the first address goes on failing", async () => {
+    const s = await forgotten();
+    s.upgrade();
+    for (let i = 0; i < 40; i++) await s.pass(MINUTE);
+    s.land(s.id);
+    for (let i = 0; i < 3; i++) {
+      await s.pass(60 * MINUTE);
+      await s.t.mutation(internal.media.sweepDeletions);
+      await s.pass(1);
+    }
+    expect([...s.files]).toEqual([]);
+    // Not taken for a new case because the new address is settled.
+    for (let i = 0; i < 30; i++) await s.pass(60 * MINUTE);
+    expect(
+      (await s.rows("mediaDeletions")).filter(
+        (row) => "publicId" in row && row.publicId === chatFile(s.id),
+      ),
+    ).toEqual([]);
+    s.recover();
+    await s.settle();
+    await s.hours(25);
+    await expectClean(s);
+  });
+
+  test("also if the old deletion was under way during the update", async () => {
+    const s = await checking();
+    await s.abandon(s.id);
+    await s.loseAnswer();
+    const recover = failSource(s, s.id);
+    for (let i = 0; i < 5; i++) await s.pass(MINUTE);
+    recover();
+    let answer: ((response: Response) => void) | undefined;
+    s.rules.push((method, file) =>
+      method === "destroy" && file === sourceFile(s.id) && !answer
+        ? new Promise((yes) => (answer = yes))
+        : undefined,
+    );
+    for (let i = 0; i < 20 && !answer; i++)
+      await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(answer).toBeDefined();
+    s.upgrade();
+    answer!(Response.json({ result: "not found" }));
+    await s.settle();
+    s.land(s.id);
+    await s.hours(25);
+    await expectClean(s);
+  });
+
+  test("looking again gets rarer, up to once a day for each address", async () => {
+    const s = await forgotten();
+    s.upgrade();
+    s.recover();
+    await s.settle();
+    await s.hours(24 * 5);
+    s.calls.length = 0;
+    await s.hours(24 * 4);
+    expect(s.calls.every(({ method }) => method === "destroy")).toBe(true);
+    for (const file of [chatFile(s.id), movedFile(s.id)]) {
+      const { length } = s.calls.filter(({ id }) => id === file);
+      expect(length).toBeGreaterThanOrEqual(3);
+      expect(length).toBeLessThanOrEqual(5);
+    }
+  });
+
+  test("a photo that's in use isn't touched at any address", async () => {
+    const s = await setup();
+    const id = await s.ana.upload("message", s.ben.id);
+    const message = await s.ana.send(s.ben.id, "", { mediaIds: [id] });
+    s.upgrade();
+    await s.t.run((ctx) =>
+      ctx.db.insert("mediaDeletions", {
+        publicId: sourceFile(id),
+        attempts: 3,
+        lastError: "Cloudinary 503",
+        overdueAt: 0,
+      }),
+    );
+    s.calls.length = 0;
+    await s.hours(48);
+    expect(s.calls).toEqual([]);
+    expect(await s.rows("mediaDeletions")).toEqual([]);
+    const { status } = await s.ben.as.fetch(`/chat-photos/${message}/full/0`);
+    expect(status).toBe(200);
+  });
+
+  test.each(["post", "message"] as const)(
+    "a new deletion of a %s isn't taken for an old one",
+    async (purpose) => {
+      const s = await setup();
+      s.upgrade();
+      const id = await s.ana.upload(purpose, s.ben.id);
+      const recover = failSource(s, id);
+      await s.t.mutation(internal.media.expire, { mediaId: id });
+      for (let i = 0; i < 30; i++) await s.pass(MINUTE);
+      expect(await s.rows("mediaDeletions")).toMatchObject([
+        { publicId: sourceFile(id) },
+      ]);
+      recover();
+      await s.settle();
+      await expectClean(s);
+    },
+  );
 });

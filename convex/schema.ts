@@ -87,7 +87,8 @@ export default defineSchema({
 
   /**
    * Photos whose every open move is in `openMoves`. Backends from before that
-   * table noted none, so without a row here a move can still be open.
+   * table noted none, so without a row here a move can still be open. A deleted
+   * photo keeps its row for as long as it has one in `mediaDeletions`.
    */
   trackedMoves: defineTable({ mediaId: v.id("media") }).index("by_media", [
     "mediaId",
