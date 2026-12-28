@@ -53,9 +53,17 @@ export function fakeCloudinary() {
   return { files, calls, rules };
 }
 
-export function backend({ transactionLimits = false } = {}) {
+export function backend({
+  transactionLimits = false,
+  /** Replaces files of the backend. Loaded anew for every function call. */
+  replaced = {} as typeof modules,
+} = {}) {
   const cloudinary = fakeCloudinary();
-  const t = convexTest({ schema, modules, transactionLimits });
+  const t = convexTest({
+    schema,
+    modules: { ...modules, ...replaced },
+    transactionLimits,
+  });
   rateLimiter.register(t);
   presence.register(t);
   let sent = 0;

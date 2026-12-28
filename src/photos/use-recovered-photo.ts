@@ -1,6 +1,7 @@
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
 import { AppState } from "react-native";
+import { currentChoice, type Choice } from "./picker-lock";
 import {
   recoverPhoto,
   type ChatDraft,
@@ -25,8 +26,8 @@ export function useRecoveredPhoto(
     if (!userId) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    async function recover() {
-      const found = await recoverPhoto(userId!);
+    async function recover(interrupted: Choice) {
+      const found = await recoverPhoto(userId!, interrupted);
       if (!current || !found) return;
       const { purpose, photos } = found;
       if (purpose.kind === "post") {
@@ -41,15 +42,24 @@ export function useRecoveredPhoto(
         });
       else router.navigate("/account");
     }
+    // One that starts while this waits isn't the one to recover.
+    function recoverLater() {
+      const interrupted = currentChoice();
+      timer = setTimeout(() => recover(interrupted), 2000);
+    }
     // Android starts the app again underneath the gallery or camera when the
     // member returns to it. Nothing has been chosen until that closes, and
     // there's only one chance to ask.
-    if (AppState.currentState === "active") recover();
+    if (AppState.currentState === "active") {
+      // One that has just started is about to cover the app, which ends the wait.
+      if (currentChoice()) recoverLater();
+      else recover(null);
+    }
     // The screen can also be rebuilt without a restart. An ordinary choice has
     // finished by the time this runs, and leaves nothing to recover.
     const subscription = AppState.addEventListener("change", (state) => {
       clearTimeout(timer);
-      if (state === "active") timer = setTimeout(recover, 2000);
+      if (state === "active") recoverLater();
     });
     return () => {
       current = false;

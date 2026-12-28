@@ -14,12 +14,18 @@ const files = new Map<string, { text: string; modifiedAt: number }>();
 /** What Android kept of the interrupted choice. */
 let pending: { assets: Photo[] } | null = null;
 let os = "android";
+/** Holds back what the secure store answers. */
+let reading: Promise<void> | undefined;
 const gallery = vi.fn();
 const camera = vi.fn();
 
 vi.mock("expo-secure-store", () => ({
   setItemAsync: async (key: string, value: string) => void secure.set(key, value),
-  getItemAsync: async (key: string) => secure.get(key) ?? null,
+  getItemAsync: async (key: string) => {
+    const value = secure.get(key) ?? null;
+    await reading;
+    return value;
+  },
   deleteItemAsync: async (key: string) => void secure.delete(key),
 }));
 vi.mock("expo-file-system", () => {
@@ -103,6 +109,7 @@ beforeEach(() => {
   secure.clear();
   files.clear();
   pending = null;
+  reading = undefined;
   os = "android";
   gallery.mockReset().mockImplementation(never);
   camera.mockReset().mockImplementation(never);
@@ -242,3 +249,163 @@ test("an iPhone never writes the message to a file", async () => {
   await interrupt(() => pickPhotos(purpose, 9, { text: "trip", photos: [] }));
   expect(draftLeft()).toBe(false);
 });
+
+describe.each(["gallery", "camera"] as const)(
+  "a recovery that runs after the %s was opened for another message",
+  (kind) => {
+    const next = {
+      kind: "chat",
+      to: "cat",
+      userId: "u1",
+      draft: "d2",
+    } as const;
+    const launch = kind === "gallery" ? gallery : camera;
+    type Picker = typeof import("@/photos/picker");
+    /** Android closes the app. Only its store and files are left. */
+    async function restart() {
+      vi.resetModules();
+      const picker: Picker = await import("@/photos/picker");
+      const lock = await import("@/photos/picker-lock");
+      gallery.mockClear();
+      camera.mockClear();
+      return { ...picker, ...lock };
+    }
+    /** Opens it for message B, and returns how to end that choice. */
+    async function openNext(
+      { pickPhotos, takePhoto }: Pick<Picker, "pickPhotos" | "takePhoto">,
+      by: PickerPurpose = next,
+    ) {
+      let end!: (result: object) => void;
+      launch.mockReturnValueOnce(new Promise((yes) => (end = yes)));
+      const draft = { text: "B", photos: [photo("b")] };
+      const chosen =
+        kind === "gallery"
+          ? pickPhotos(by, 9, draft)
+          : takePhoto(by, draft).then((taken) => taken && [taken]);
+      return { end, chosen };
+    }
+    const opened = () =>
+      vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    /** Message A, interrupted with a photo chosen. */
+    async function interruptA() {
+      const { pickPhotos } = await restart();
+      await interrupt(() =>
+        pickPhotos(purpose, 9, { text: "A", photos: [photo("a")] }),
+      );
+      pending = { assets: [photo("new-a")] };
+    }
+    function expectA(found: Awaited<ReturnType<typeof recoverPhoto>>) {
+      expect(found?.purpose).toEqual(purpose);
+      expect(found?.draft?.text).toBe("A");
+      expect(uris(found?.draft?.photos)).toEqual([
+        "file:///cache/ImagePicker/a.jpg",
+      ]);
+      expect(uris(found?.photos)).toEqual([
+        "file:///cache/ImagePicker/new-a.jpg",
+      ]);
+    }
+    /** B's entry, text, photos and lock are all still there. */
+    async function expectBKept({ pickPhotos }: Pick<Picker, "pickPhotos">) {
+      expect(JSON.parse(secure.get("photo-picker-purpose")!)).toMatchObject(next);
+      expect(
+        JSON.parse(files.get("file:///cache/chat-draft.json")!.text),
+      ).toMatchObject({
+        draft: "d2",
+        text: "B",
+        photos: [{ uri: "file:///cache/ImagePicker/b.jpg" }],
+      });
+      const before = gallery.mock.calls.length;
+      expect(await pickPhotos({ ...next, draft: "d3" }, 9)).toEqual([]);
+      expect(gallery.mock.calls.length).toBe(before);
+    }
+
+    test("after a restart, returns A and leaves B alone", async () => {
+      await interruptA();
+      const app = await restart();
+      const interrupted = app.currentChoice();
+      const b = await openNext(app);
+      await opened();
+      pending = null;
+      expectA(await app.recoverPhoto("u1", interrupted));
+      await expectBKept(app);
+      // A isn't recovered twice, and B still isn't touched.
+      expect(await app.recoverPhoto("u1", interrupted)).toBe(null);
+      await expectBKept(app);
+      const chosen = photo("new-b");
+      b.end({ assets: [chosen] });
+      expect(await b.chosen).toEqual([chosen]);
+      expect(secure.size).toBe(0);
+      expect(draftLeft()).toBe(false);
+    });
+
+    test("B is recovered as well if Android closes the app again", async () => {
+      await interruptA();
+      const app = await restart();
+      await openNext(app);
+      await opened();
+      pending = null;
+      expectA(await app.recoverPhoto("u1", null));
+      const again = await restart();
+      pending = { assets: [photo("new-b")] };
+      const found = await again.recoverPhoto("u1");
+      expect(found?.purpose).toEqual(next);
+      expect(found?.draft?.text).toBe("B");
+      expect(uris(found?.draft?.photos)).toEqual([
+        "file:///cache/ImagePicker/b.jpg",
+      ]);
+      expect(uris(found?.photos)).toEqual([
+        "file:///cache/ImagePicker/new-b.jpg",
+      ]);
+    });
+
+    test("one that's halfway when B starts finishes first", async () => {
+      await interruptA();
+      const app = await restart();
+      let answer!: () => void;
+      reading = new Promise((yes) => (answer = yes));
+      const recovery = app.recoverPhoto("u1", app.currentChoice());
+      await openNext(app);
+      await new Promise((yes) => setTimeout(yes, 20));
+      answer();
+      expectA(await recovery);
+      await opened();
+      await expectBKept(app);
+    });
+
+    test("without a restart, leaves B alone once A has ended", async () => {
+      const app = await restart();
+      let end!: (result: object) => void;
+      gallery.mockReturnValueOnce(new Promise((yes) => (end = yes)));
+      const a = app.pickPhotos(purpose, 9, { text: "A", photos: [] });
+      await vi.waitFor(() => expect(gallery).toHaveBeenCalledTimes(1));
+      const interrupted = app.currentChoice();
+      expect(interrupted).not.toBe(null);
+      end({ assets: [] });
+      await a;
+      launch.mockClear();
+      await openNext(app);
+      await opened();
+      expect(await app.recoverPhoto("u1", interrupted)).toBe(null);
+      await expectBKept(app);
+    });
+
+    test("doesn't give A to another member", async () => {
+      await interruptA();
+      const app = await restart();
+      await openNext(app, { ...next, userId: "u2" });
+      await opened();
+      expect(await app.recoverPhoto("u2", null)).toBe(null);
+      expect(JSON.parse(secure.get("photo-picker-purpose")!).userId).toBe("u2");
+    });
+
+    test("finds nothing after signing out", async () => {
+      await interruptA();
+      const app = await restart();
+      await openNext(app);
+      await opened();
+      await app.forgetPicker();
+      expect(await app.recoverPhoto("u1", null)).toBe(null);
+      expect(secure.size).toBe(0);
+    });
+  },
+);

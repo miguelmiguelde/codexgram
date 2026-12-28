@@ -5,6 +5,15 @@ import * as SecureStore from "expo-secure-store";
 import { Alert, Linking, Platform } from "react-native";
 import { maxPhotos } from "../../convex/model/photos";
 import {
+  currentChoice,
+  endChoice,
+  inTurn,
+  recordOwner,
+  setRecordOwner,
+  startChoice,
+  type Choice,
+} from "./picker-lock";
+import {
   cameraOpenedAt,
   newestSince,
   parseDraft,
@@ -31,19 +40,26 @@ const square: ImagePicker.ImagePickerOptions = {
 // private cache, and only there while the gallery or camera is open.
 const draftFile = () => new File(Paths.cache, "chat-draft.json");
 
-/** The choice under way. Only that one may clear what's kept for it. */
-let choosing: symbol | undefined;
+type Found = { purpose: PickerPurpose; photos: Photo[]; draft?: ChatDraft };
+/** From before a restart, saved from being replaced by a newer choice. */
+let found: Found | null = null;
 
-export async function forgetPicker() {
-  choosing = undefined;
-  await clearSaved();
+/** Drops everything, for signing out. A choice made after that is kept. */
+export function forgetPicker() {
+  endChoice(currentChoice());
+  return inTurn(async () => {
+    found = null;
+    await clearSaved();
+  });
 }
 
+/** Only to be called in turn, by whoever owns the record. */
 async function clearSaved() {
   try {
     const file = draftFile();
     if (file.exists) file.delete();
   } finally {
+    setRecordOwner(null);
     await SecureStore.deleteItemAsync(key);
   }
 }
@@ -84,21 +100,29 @@ async function open(
   cameraAt?: number,
   draft?: ChatDraft,
 ) {
-  if (choosing) return [];
-  const mine = Symbol();
-  choosing = mine;
-  if (purpose.kind === "chat" && purpose.draft && draft)
-    await keepDraft(purpose.draft, draft);
-  await SecureStore.setItemAsync(
-    key,
-    JSON.stringify({ ...purpose, cameraAt }),
-  ).catch(() => {});
+  const mine = startChoice();
+  if (!mine) return [];
   try {
+    await inTurn(async () => {
+      // Signed out in the meantime.
+      if (currentChoice() !== mine) return;
+      // What a restart interrupted is still to be recovered.
+      if (!recordOwner()) found = (await collect().catch(() => null)) ?? found;
+      setRecordOwner(mine);
+      if (purpose.kind === "chat" && purpose.draft && draft)
+        await keepDraft(purpose.draft, draft);
+      await SecureStore.setItemAsync(
+        key,
+        JSON.stringify({ ...purpose, cameraAt }),
+      ).catch(() => {});
+    });
+    if (currentChoice() !== mine) return [];
     return (await launch()).assets ?? [];
   } finally {
-    if (choosing === mine) await clearSaved().catch(() => {});
-    // Not before, or it could clear what the next choice keeps.
-    if (choosing === mine) choosing = undefined;
+    await inTurn(async () => {
+      if (recordOwner() === mine) await clearSaved().catch(() => {});
+    });
+    endChoice(mine);
   }
 }
 
@@ -176,18 +200,39 @@ export async function takePhoto(purpose: PickerPurpose, draft?: ChatDraft) {
  * chose them. More than one is only possible for a chat, which also gets back
  * what the message had before, even if nothing was added to it. Null on iOS,
  * and whenever there's nothing to recover.
+ *
+ * `interrupted` is the choice that was under way when the app came to the front.
+ * A newer one isn't touched, however late this runs.
  */
-export async function recoverPhoto(userId: string) {
+export async function recoverPhoto(
+  userId: string,
+  interrupted: Choice = currentChoice(),
+) {
+  if (Platform.OS !== "android") return null;
+  return await inTurn(async () => {
+    // One saved by a newer choice first. That choice may still be open.
+    if (!found && (!recordOwner() || recordOwner() === interrupted)) {
+      found = await collect().catch(() => null);
+      endChoice(interrupted);
+    }
+    const mine = found?.purpose.userId === userId ? found : null;
+    found = null;
+    return mine;
+  });
+}
+
+/** Takes what's kept out of storage. Only to be called in turn. */
+async function collect(): Promise<Found | null> {
   if (Platform.OS !== "android") return null;
   const saved = await SecureStore.getItemAsync(key).catch(() => null);
   if (!saved) return null;
-  const purpose = parsePurpose(saved, userId);
+  const purpose = parsePurpose(saved);
   const draft =
     (purpose?.kind === "chat" &&
       purpose.draft &&
       (await savedDraft(purpose.draft))) ||
     undefined;
-  await forgetPicker().catch(() => {});
+  await clearSaved().catch(() => {});
   if (!purpose) return null;
   const result = await ImagePicker.getPendingResultAsync().catch(() => null);
   const chosen = (result && "assets" in result && result.assets) || [];

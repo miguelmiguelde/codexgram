@@ -49,10 +49,36 @@ const openMovesOf = (ctx: QueryCtx, mediaId: Id<"media">) =>
     .query("openMoves")
     .withIndex("by_media", (q) => q.eq("mediaId", mediaId));
 
+const findTracked = (ctx: QueryCtx, mediaId: Id<"media">) =>
+  ctx.db
+    .query("trackedMoves")
+    .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
+    .unique();
+
+/**
+ * Makes `openMoves` complete for a photo. If a backend from before it may have
+ * left a move open, that one is added, because nobody will tell how it ended.
+ */
+async function trackMoves(
+  ctx: MutationCtx,
+  mediaId: Id<"media">,
+  maybeOpen: boolean,
+) {
+  if (await findTracked(ctx, mediaId)) return;
+  if (maybeOpen) await ctx.db.insert("openMoves", { mediaId });
+  await ctx.db.insert("trackedMoves", { mediaId });
+}
+
+/** Whether a chat photo's check has begun and wasn't confirmed. */
+const wasChecked = (upload: Doc<"uploads"> | null) =>
+  !upload || upload.checkingUntil > 0 || upload.attempts > 0;
+
 /** For when the file has been seen at its new address, so no move is left. */
 async function closeMoves(ctx: MutationCtx, mediaId: Id<"media">) {
   for (const { _id } of await openMovesOf(ctx, mediaId).collect())
     await ctx.db.delete("openMoves", _id);
+  const tracked = await findTracked(ctx, mediaId);
+  if (tracked) await ctx.db.delete("trackedMoves", tracked._id);
 }
 
 /** Signs one direct upload from the phone to Cloudinary. */
@@ -229,6 +255,8 @@ export const startCheck = internalMutation({
       throw new ConvexError("Photos are busy right now. Try again later.");
     await limit(ctx, "verify", viewer._id);
     await limitEveryone(ctx, "allVerifications");
+    if (media.purpose === "message")
+      await trackMoves(ctx, mediaId, wasChecked(upload));
     const checkingUntil = now + MINUTE;
     if (upload) await ctx.db.patch("uploads", upload._id, { checkingUntil });
     else
@@ -261,8 +289,11 @@ export const failCheck = internalMutation({
     if (refusedMove && (await ctx.db.get("openMoves", refusedMove)))
       await ctx.db.delete("openMoves", refusedMove);
     // Removed during the check. The move may have worked, or still be about to,
-    // with only its answer lost.
-    if (purpose === "message" && !(await ctx.db.get("media", mediaId)))
+    // with only its answer lost. Older checks didn't say what the photo was for.
+    if (
+      (purpose ?? "message") === "message" &&
+      !(await ctx.db.get("media", mediaId))
+    )
       await deleteFile(ctx, chatPublicIdFor(mediaId), moving);
     const upload = await findUpload(ctx, mediaId);
     if (upload)
@@ -411,18 +442,15 @@ export async function discard(ctx: MutationCtx, mediaId: Id<"media">) {
   if (upload) await ctx.db.delete("uploads", upload._id);
   if (moved) await ctx.db.delete("mediaMoves", moved._id);
   await deleteFile(ctx, publicIdFor(mediaId));
-  if (media?.purpose === "message")
+  if (media?.purpose === "message") {
     // A check that has begun, even one that failed, could still put the file
     // there after a deletion.
-    await deleteFile(
-      ctx,
-      chatPublicIdFor(mediaId),
-      media.status === "pending" && (upload?.checkingUntil || upload?.attempts)
-        ? moving
-        : 0,
-    );
-  else if (moved) {
+    const maybeOpen = media.status === "pending" && wasChecked(upload);
+    await trackMoves(ctx, mediaId, maybeOpen);
+    await deleteFile(ctx, chatPublicIdFor(mediaId), maybeOpen ? moving : 0);
+  } else if (moved) {
     // One that's still under way could put the file there after a deletion.
+    await trackMoves(ctx, mediaId, false);
     if (!moved.movedAt) await ctx.db.insert("openMoves", { mediaId });
     await deleteFile(
       ctx,
@@ -564,7 +592,11 @@ export const settleDeletion = internalMutation({
     if (!error) {
       const { mediaId, isMoved } = ownerOf(ctx, row.publicId);
       if (mediaId && isMoved) {
-        if (missing && (await openMovesOf(ctx, mediaId).first())) {
+        // An older backend's deletion doesn't say whether it found anything,
+        // and one it queued doesn't say whether a move was open.
+        const unsure = missing !== false;
+        if (unsure) await trackMoves(ctx, mediaId, true);
+        if (unsure && (await openMovesOf(ctx, mediaId).first())) {
           // It may still arrive. However late, the sweep keeps looking.
           await ctx.db.patch("mediaDeletions", id, {
             attempts: row.attempts + 1,

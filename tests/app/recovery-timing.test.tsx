@@ -3,16 +3,22 @@ import { act } from "react";
 // @ts-expect-error The app itself has no use for its types.
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { endChoice, startChoice, type Choice } from "@/photos/picker-lock";
 import { useRecoveredPhoto } from "@/photos/use-recovered-photo";
 
 const recoverPhoto = vi.fn();
+/** Which choice each recovery was for. */
+let interrupted: Choice[] = [];
 const navigate = vi.fn();
 const app = vi.hoisted(() => ({
   currentState: "active",
   listeners: new Set<(state: string) => void>(),
 }));
 vi.mock("@/photos/picker", () => ({
-  recoverPhoto: (userId: string) => recoverPhoto(userId),
+  recoverPhoto: (userId: string, choice: Choice) => {
+    interrupted.push(choice);
+    return recoverPhoto(userId);
+  },
 }));
 vi.mock("expo-router", () => ({
   router: { navigate: (...args: unknown[]) => navigate(...args) },
@@ -53,6 +59,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   recovered = undefined;
+  interrupted = [];
   recoverPhoto.mockReset().mockResolvedValue(null);
   navigate.mockReset();
   root = createRoot(document.createElement("div"));
@@ -85,4 +92,33 @@ test("an app that starts in front recovers at once", async () => {
   recoverPhoto.mockResolvedValue(found);
   await start();
   expect(recovered).toBe(found);
+});
+
+test("a choice that starts during the wait isn't the one it recovers", async () => {
+  app.currentState = "background";
+  await start();
+  await turn("active");
+  const newer = startChoice();
+  await pass(2000);
+  expect(interrupted).toEqual([null]);
+  // Nor is one that replaces the choice that was under way.
+  await turn("background");
+  await turn("active");
+  endChoice(newer);
+  const newest = startChoice();
+  await pass(2000);
+  expect(interrupted).toEqual([null, newer]);
+  endChoice(newest);
+});
+
+test("a screen rebuilt while a photo is being chosen doesn't recover at once", async () => {
+  app.currentState = "active";
+  const choice = startChoice();
+  await start();
+  expect(recoverPhoto).not.toHaveBeenCalled();
+  // The gallery covers the app, and that ends the wait.
+  await turn("background");
+  await pass(60_000);
+  expect(recoverPhoto).not.toHaveBeenCalled();
+  endChoice(choice);
 });

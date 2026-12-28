@@ -86,8 +86,16 @@ export default defineSchema({
   ]),
 
   /**
+   * Photos whose every open move is in `openMoves`. Backends from before that
+   * table noted none, so without a row here a move can still be open.
+   */
+  trackedMoves: defineTable({ mediaId: v.id("media") }).index("by_media", [
+    "mediaId",
+  ]),
+
+  /**
    * Files Cloudinary still has to delete. A row goes once it confirms, or finds
-   * nothing while no move is open.
+   * nothing while it's certain that no move is open.
    */
   mediaDeletions: defineTable({
     publicId: v.string(),

@@ -63,14 +63,18 @@ export function cameraOpenedAt(saved: string) {
   }
 }
 
-/** Reads a saved purpose. Null if it's damaged or belongs to someone else. */
+/**
+ * Reads a saved purpose. Null if it's damaged, or belongs to someone other than
+ * `userId` when that's given.
+ */
 export function parsePurpose(
   saved: string,
-  userId: string,
+  expected?: string,
 ): PickerPurpose | null {
   try {
-    const { kind, to, draft, userId: owner } = JSON.parse(saved);
-    if (owner !== userId) return null;
+    const { kind, to, draft, userId } = JSON.parse(saved);
+    if (typeof userId !== "string" || userId !== (expected ?? userId))
+      return null;
     if (kind === "post" || kind === "avatar") return { kind, userId };
     return kind === "chat" && typeof to === "string" && to
       ? { kind, to, userId, ...(typeof draft === "string" && { draft }) }
