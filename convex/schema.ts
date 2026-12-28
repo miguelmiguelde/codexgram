@@ -101,12 +101,18 @@ export default defineSchema({
   mediaDeletions: defineTable({
     publicId: v.string(),
     attempts: v.number(),
-    // The hourly sweep picks up rows whose own retry never ran.
+    // The sweep picks up rows whose own retry never ran.
     overdueAt: v.number(),
     lastError: v.optional(v.string()),
   })
     .index("by_public_id", ["publicId"])
     .index("by_overdue", ["overdueAt"]),
+
+  /**
+   * The next batch of a cleanup that has more to do than one can. At most one
+   * row, so that only one such cleanup runs at a time.
+   */
+  deletionSweeps: defineTable({ next: v.id("_scheduled_functions") }),
 
   /** Set after Cloudinary reports that the hourly quota is used up. */
   providerPauses: defineTable({ until: v.number() }),

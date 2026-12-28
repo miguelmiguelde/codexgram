@@ -86,6 +86,13 @@ class File {
     attempt("read", this.uri);
     return phone.files.get(this.uri)!.text;
   }
+  /** Photos start like a JPEG, unless their text says they're broken. */
+  open() {
+    attempt("read", this.uri);
+    const { text } = phone.files.get(this.uri)!;
+    const start = text.startsWith("broken") ? [1, 2, 3] : [0xff, 0xd8, 0xff];
+    return { readBytes: async () => new Uint8Array(start), close() {} };
+  }
   delete() {
     attempt("delete", this.uri);
     if (!phone.files.delete(this.uri)) throw new Error("No such file");
@@ -108,7 +115,12 @@ class Directory {
     for (const file of this.list()) file.delete();
   }
 }
-export const fileSystem = { File, Directory, Paths: { cache: "file:///cache" } };
+export const fileSystem = {
+  File,
+  FileMode: { ReadOnly: "r" },
+  Directory,
+  Paths: { cache: "file:///cache" },
+};
 
 export const imagePicker = {
   launchImageLibraryAsync: () => phone.gallery(),

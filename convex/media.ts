@@ -695,24 +695,62 @@ async function lookAgain(
 
 /**
  * Restarts deletions whose scheduled run was lost, and looks again for files
- * whose move is still open. Runs hourly.
+ * whose move is still open. Runs every half hour.
+ *
+ * Takes the longest overdue first, and goes on with the next batch until none
+ * is left. The pause keeps Cloudinary from getting them all at once. A row it
+ * starts isn't overdue again for a while, so no batch takes it a second time.
  */
 export const sweepDeletions = internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    const now = Date.now();
-    const rows = await ctx.db
-      .query("mediaDeletions")
-      .withIndex("by_overdue", (q) => q.lt("overdueAt", now))
-      .take(100);
-    for (const { _id } of rows) {
-      await ctx.db.patch("mediaDeletions", _id, { overdueAt: now + grace });
-      await ctx.scheduler.runAfter(0, internal.media.runDeletion, { id: _id });
-    }
+    const planned = await ctx.db.query("deletionSweeps").first();
+    const next =
+      planned &&
+      (await ctx.db.system.get("_scheduled_functions", planned.next));
+    // The last one isn't through yet, and gets to everything itself.
+    if (next?.state.kind === "pending" || next?.state.kind === "inProgress")
+      return null;
+    await sweepBatchOf(ctx);
     return null;
   },
 });
+
+/** The batches after the first. Only for `sweepBatchOf` to schedule. */
+export const continueSweep = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    await sweepBatchOf(ctx);
+    return null;
+  },
+});
+
+async function sweepBatchOf(ctx: MutationCtx) {
+  const now = Date.now();
+  const rows = await ctx.db
+    .query("mediaDeletions")
+    .withIndex("by_overdue", (q) => q.lt("overdueAt", now))
+    .take(sweepBatch + 1);
+  for (const { _id } of rows.slice(0, sweepBatch)) {
+    await ctx.db.patch("mediaDeletions", _id, { overdueAt: now + grace });
+    await ctx.scheduler.runAfter(0, internal.media.runDeletion, { id: _id });
+  }
+  const planned = await ctx.db.query("deletionSweeps").first();
+  if (planned) await ctx.db.delete("deletionSweeps", planned._id);
+  if (rows.length > sweepBatch)
+    await ctx.db.insert("deletionSweeps", {
+      next: await ctx.scheduler.runAfter(
+        sweepPause,
+        internal.media.continueSweep,
+        {},
+      ),
+    });
+}
+
+const sweepBatch = 100;
+const sweepPause = 10_000;
 
 /** Finishes cleanups that the previous version had already scheduled. */
 export const destroy = internalAction({

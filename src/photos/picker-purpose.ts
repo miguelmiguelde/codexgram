@@ -155,8 +155,11 @@ export const newestSince = <T extends { size: number; modifiedAt: number }>(
  */
 export function choiceId(saved: string): string {
   try {
-    const { choice, chosen: _, ...rest } = JSON.parse(saved);
-    return typeof choice === "string" ? choice : JSON.stringify(rest);
+    const saves = JSON.parse(saved);
+    if (typeof saves.choice === "string") return saves.choice;
+    // Added after it was saved, so they don't say which one it is.
+    const { chosen: _, tries: __, ...rest } = saves;
+    return JSON.stringify(rest);
   } catch {
     return saved;
   }
@@ -169,6 +172,16 @@ export function chosenPhotos(saved: string) {
     return parseUnsent({ text: "", photos: chosen })?.photos ?? null;
   } catch {
     return null;
+  }
+}
+
+/** How often its camera photo couldn't be loaded. */
+export function failedTries(saved: string): number {
+  try {
+    const { tries } = JSON.parse(saved);
+    return typeof tries === "number" ? tries : 0;
+  } catch {
+    return 0;
   }
 }
 
