@@ -100,7 +100,11 @@ export function backend({ transactionLimits = false } = {}) {
       send(
         to: Id<"profiles">,
         text: string,
-        extra: { mediaId?: Id<"media">; clientId?: string } = {},
+        extra: {
+          mediaId?: Id<"media">;
+          mediaIds?: Id<"media">[];
+          clientId?: string;
+        } = {},
       ) {
         vi.advanceTimersByTime(5);
         return as.mutation(api.messages.send, {

@@ -126,7 +126,7 @@ function useFeedState() {
   };
 }
 
-type Recovered = { purpose: PickerPurpose; photo: Photo };
+type Recovered = { purpose: PickerPurpose; photos: Photo[] };
 
 /** Finishes choosing a photo that Android interrupted by closing the app. */
 function useRecoveredPhoto(
@@ -141,9 +141,9 @@ function useRecoveredPhoto(
     async function recover() {
       const found = await recoverPhoto(userId!);
       if (!current || !found) return;
-      const { purpose, photo } = found;
+      const { purpose, photos } = found;
       if (purpose.kind === "post") {
-        onPost(photo);
+        onPost(photos[0]);
         return;
       }
       setRecovered(found);

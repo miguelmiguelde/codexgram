@@ -11,6 +11,8 @@ export type BubblePhoto = {
   onMissing?: () => void;
   /** The delivered message to load the photo from. */
   messageId?: string;
+  /** Which of its photos this is, from 0. */
+  position?: number;
   /** Set while uploading. */
   progress?: number;
 };
@@ -18,6 +20,8 @@ export type BubblePhoto = {
 type Props = {
   photo: BubblePhoto;
   width: number;
+  /** Follows from the photo's shape if it's left out. */
+  height?: number;
   accessibilityLabel: string;
   accessibilityHint?: string;
   onPress: () => void;
@@ -28,25 +32,32 @@ type Props = {
 export function ChatPhoto({
   photo,
   width,
+  height,
   accessibilityLabel,
   accessibilityHint,
   onPress,
   onLongPress,
 }: Props) {
-  const { ratio, uri, onMissing, messageId, progress } = photo;
+  const { ratio, uri, onMissing, messageId, position = 0, progress } = photo;
   const remote = useMemberPhoto(
-    uri || !messageId ? undefined : `/chat-photos/${messageId}/thumbnail`,
+    uri || !messageId
+      ? undefined
+      : `/chat-photos/${messageId}/thumbnail${position ? `/${position}` : ""}`,
   );
   return (
     <Pressable
-      testID={`chat-photo-${messageId ?? "sending"}`}
+      testID={`chat-photo-${messageId ?? "sending"}${position ? `-${position}` : ""}`}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={accessibilityHint}
       onPress={remote.failed ? remote.retry : onPress}
       onLongPress={onLongPress}
       // Very tall and very wide photos are cropped here, not full screen.
-      style={{ width, height: width / Math.min(Math.max(ratio, 0.7), 1.8) }}
+      style={{
+        width,
+        height: height ?? width / Math.min(Math.max(ratio, 0.7), 1.8),
+        overflow: "hidden",
+      }}
     >
       {!remote.failed && (
         <Image

@@ -16,6 +16,7 @@ const OutboxContext = createContext<OutboxQueue | null>(null);
 /** Mounted once per session, so nothing carries over to the next member. */
 export function OutboxProvider({ children }: { children: ReactNode }) {
   const deliver = useMutation(api.messages.send);
+  const abandon = useMutation(api.media.abandon);
   const { send, verify } = usePhotoUpload();
   const [queue] = useState(
     () =>
@@ -24,6 +25,7 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
           send(photo, { purpose: "message", to }, onProgress, signal),
         verify,
         deliver,
+        abandon: (mediaIds) => abandon({ mediaIds }),
         newId: randomUUID,
       }),
   );

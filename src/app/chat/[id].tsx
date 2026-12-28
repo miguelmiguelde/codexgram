@@ -6,7 +6,12 @@ import { useFeedSession } from "@/feed/FeedSession";
 import { openProfile } from "@/feed/open-profile";
 import { Avatar } from "@/feed/ProfileRow";
 import { useNow } from "@/feed/time-ago";
-import { pickPhoto, takePhoto, type Photo } from "@/photos/picker";
+import {
+  pickPhotos,
+  takePhoto,
+  type Photo,
+  type PickerPurpose,
+} from "@/photos/picker";
 import { routeId } from "@/route-id";
 import { useSessionState } from "@/session/ConvexSession";
 import { showError } from "@/show-error";
@@ -27,6 +32,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -37,6 +43,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { maxPhotos } from "../../../convex/model/photos";
 
 /** A message in the list, with its ID once delivered. */
 type Row = BubbleMessage & { id?: Id<"messages"> };
@@ -75,18 +82,21 @@ function Chat({ id }: { id: string | null }) {
   const now = useNow();
   const list = useRef<FlatList<Row>>(null);
   const [draft, setDraft] = useState("");
-  const [chosen, setChosen] = useState<Photo>();
-  // Android may have closed the app while the member was choosing this one.
-  const photo =
-    chosen ??
-    (recovered?.purpose.kind === "chat" && recovered.purpose.to === id
-      ? recovered.photo
-      : undefined);
-  function setPhoto(next?: Photo) {
-    setChosen(next);
+  const [chosen, setChosen] = useState<Photo[]>();
+  // Android may have closed the app while the member was choosing these.
+  const rescued =
+    recovered?.purpose.kind === "chat" && recovered.purpose.to === id
+      ? recovered.photos
+      : [];
+  const photos = chosen ?? rescued;
+  function changePhotos(change: (photos: Photo[]) => Photo[]) {
+    setChosen((now) => {
+      const next = change(now ?? rescued).slice(0, maxPhotos);
+      return next.length ? next : undefined;
+    });
     takeRecovered();
   }
-  const disabled = !draft.trim() && !photo;
+  const disabled = !draft.trim() && !photos.length;
   const person = thread?.person;
   const [seen, setSeen] = useState<Row>();
   // Lists don't allow this to change while mounted.
@@ -159,52 +169,70 @@ function Chat({ id }: { id: string | null }) {
         key: item.clientId,
         outgoing: true,
         text: item.text,
-        photo: item.photo && {
-          ratio: item.photo.width / item.photo.height || 1,
-          uri: item.photo.uri,
+        photos: item.photos.map(({ file, progress }) => ({
+          ratio: file.width / file.height || 1,
+          uri: file.uri,
           onMissing: () => forgetPhoto(item.clientId),
-          progress: item.error ? undefined : item.progress,
-        },
+          progress: item.error ? undefined : progress,
+        })),
         createdAt: item.createdAt,
         sending: !item.error,
         onFailed: item.error ? () => showFailed(item) : undefined,
         // Later messages wait for a photo, so a stuck one must not be final.
         onCancelUpload:
-          item.photo && !item.error && !item.delivering
+          item.photos.length && !item.error && !item.delivering
             ? () => discard(item.clientId)
             : undefined,
-        onOpenPhoto: () => openPhoto({ client: item.clientId }),
+        onOpenPhoto: (position: number) =>
+          openPhoto(position, { client: item.clientId }),
       })),
     // The same key as while sending, so the bubble doesn't remount.
     history.results.map((row) => ({
       ...row,
       key: row.clientId ?? row.id,
-      photo: row.photo && {
-        ...row.photo,
+      photos: row.photos.map((photo, position) => ({
+        ...photo,
         messageId: row.id,
-        uri: row.clientId && sentPhotos[row.clientId],
+        uri: row.clientId && sentPhotos[row.clientId]?.[position],
         onMissing: () => row.clientId && forgetPhoto(row.clientId),
-      },
-      onOpenPhoto: () => openPhoto({ message: row.id, client: row.clientId }),
+      })),
+      onOpenPhoto: (position: number) =>
+        openPhoto(position, { message: row.id, client: row.clientId }),
       onLongPress: () => showDelete(row),
     })),
   );
 
-  async function attach(choose: typeof pickPhoto) {
+  async function attach(
+    choose: (purpose: PickerPurpose, limit: number) => Promise<Photo[]>,
+  ) {
     if (!person || !userId) return;
-    const picked = await choose({ kind: "chat", to: person.id, userId });
-    if (picked) setPhoto(picked);
+    const left = maxPhotos - photos.length;
+    if (left <= 0) {
+      Alert.alert(
+        `${maxPhotos} photos at most`,
+        "Remove one to add another, or send these first.",
+      );
+      return;
+    }
+    const picked = await choose({ kind: "chat", to: person.id, userId }, left);
+    if (picked.length) changePhotos((now) => [...now, ...picked]);
   }
+  const fromGallery = () => attach(pickPhotos);
+  const fromCamera = () =>
+    attach(async (purpose) => {
+      const taken = await takePhoto(purpose);
+      return taken ? [taken] : [];
+    });
 
   function showSources() {
     Alert.alert(
-      "Send a photo",
-      undefined,
+      "Send photos",
+      `Up to ${maxPhotos} at a time.`,
       [
         // Android stacks these from the last one up.
         { text: "Cancel", style: "cancel" },
-        { text: "Choose from gallery", onPress: () => attach(pickPhoto) },
-        { text: "Take photo", onPress: () => attach(takePhoto) },
+        { text: "Choose from gallery", onPress: fromGallery },
+        { text: "Take photo", onPress: fromCamera },
       ],
       { cancelable: true },
     );
@@ -212,9 +240,9 @@ function Chat({ id }: { id: string | null }) {
 
   function submit() {
     if (disabled || !person) return;
-    send(person.id, draft.trim(), photo, history.results[0]?.createdAt);
+    send(person.id, draft.trim(), photos, history.results[0]?.createdAt);
     setDraft("");
-    setPhoto(undefined);
+    changePhotos(() => []);
     list.current?.scrollToOffset({ offset: 0, animated: true });
   }
 
@@ -323,8 +351,8 @@ function Chat({ id }: { id: string | null }) {
                 <>
                   <Pressable
                     testID="chat-add"
-                    accessibilityLabel="Add a photo"
-                    accessibilityHint="Take one or choose from your gallery"
+                    accessibilityLabel="Add photos"
+                    accessibilityHint="Take one or choose some from your gallery"
                     accessibilityRole="button"
                     onPress={showSources}
                     hitSlop={5}
@@ -345,46 +373,63 @@ function Chat({ id }: { id: string | null }) {
                     />
                   </Pressable>
                   <View style={styles.field}>
-                    {photo && (
-                      <View style={styles.preview}>
-                        <Image
-                          testID="photo-preview"
-                          accessible
-                          accessibilityLabel="Photo to send"
-                          source={photo.uri}
-                          style={styles.previewPhoto}
-                        />
-                        <Pressable
-                          testID="photo-remove"
-                          accessibilityLabel="Remove photo"
-                          accessibilityRole="button"
-                          hitSlop={10}
-                          onPress={() => setPhoto(undefined)}
-                          style={styles.remove}
-                        >
-                          <SymbolView
-                            name={{
-                              ios: "xmark",
-                              android: "close",
-                              web: "close",
-                            }}
-                            size={Platform.OS === "ios" ? 12 : 16}
-                            weight="bold"
-                            tintColor="white"
-                          />
-                        </Pressable>
-                      </View>
+                    {photos.length > 0 && (
+                      <ScrollView
+                        horizontal
+                        testID="photo-previews"
+                        showsHorizontalScrollIndicator={false}
+                        keyboardShouldPersistTaps="handled"
+                        style={styles.previews}
+                        contentContainerStyle={styles.previewRow}
+                      >
+                        {photos.map((photo, i) => (
+                          <View key={`${photo.uri} ${i}`}>
+                            <Image
+                              testID={`photo-preview-${i}`}
+                              accessible
+                              accessibilityLabel={`Photo ${i + 1} of ${photos.length} to send`}
+                              source={photo.uri}
+                              style={styles.previewPhoto}
+                            />
+                            <Pressable
+                              testID={`photo-remove-${i}`}
+                              accessibilityLabel={`Remove photo ${i + 1}`}
+                              accessibilityRole="button"
+                              hitSlop={8}
+                              // Not by its place, which a second tap could find
+                              // taken by the next one.
+                              onPress={() =>
+                                changePhotos((now) =>
+                                  now.filter((other) => other !== photo),
+                                )
+                              }
+                              style={styles.remove}
+                            >
+                              <SymbolView
+                                name={{
+                                  ios: "xmark",
+                                  android: "close",
+                                  web: "close",
+                                }}
+                                size={Platform.OS === "ios" ? 12 : 16}
+                                weight="bold"
+                                tintColor="white"
+                              />
+                            </Pressable>
+                          </View>
+                        ))}
+                      </ScrollView>
                     )}
                     <View style={styles.entry}>
                       <TextInput
                         testID="chat-input"
                         accessibilityLabel={
-                          photo ? "Caption" : "Message " + person.username
+                          photos.length ? "Caption" : "Message " + person.username
                         }
                         multiline
                         maxLength={2000}
                         placeholder={
-                          photo
+                          photos.length
                             ? "Add a caption…"
                             : "Message " + person.username + "…"
                         }
@@ -402,9 +447,9 @@ function Chat({ id }: { id: string | null }) {
                       />
                       <Pressable
                         testID="chat-gallery"
-                        accessibilityLabel="Choose a photo from your gallery"
+                        accessibilityLabel="Choose photos from your gallery"
                         accessibilityRole="button"
-                        onPress={() => attach(pickPhoto)}
+                        onPress={fromGallery}
                         style={({ pressed }) => [
                           styles.gallery,
                           {
@@ -467,11 +512,17 @@ function Chat({ id }: { id: string | null }) {
   );
 }
 
-function openPhoto(params: { message?: string; client?: string }) {
+function openPhoto(
+  position: number,
+  params: { message?: string; client?: string },
+) {
   // Android would leave it open over the photo.
   Keyboard.dismiss();
   // `navigate`, so a double tap opens it once.
-  router.navigate({ pathname: "/chat-photo", params });
+  router.navigate({
+    pathname: "/chat-photo",
+    params: { ...params, position: String(position) },
+  });
 }
 
 /**
@@ -488,7 +539,7 @@ function useForgetDeleted(
     if (status === "LoadingFirstPage") return;
     const left = new Set(results.map(({ id }) => id));
     const gone = shown.current.filter(({ id }) => !left.has(id));
-    shown.current = results.filter(({ photo }) => photo);
+    shown.current = results.filter(({ photos }) => photos.length);
     if (!gone.length) return;
     for (const { clientId } of gone) if (clientId) forgetPhoto(clientId);
     // There's no way to remove just one. The others load again when needed.
@@ -573,7 +624,9 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     backgroundColor: "#f5f5f8",
   },
-  preview: { alignSelf: "flex-start", margin: 10, marginBottom: 2 },
+  // Clipped to the field's own corners.
+  previews: { flexGrow: 0, borderTopLeftRadius: 23, borderTopRightRadius: 23 },
+  previewRow: { gap: 8, padding: 10, paddingBottom: 2 },
   previewPhoto: { width: 96, height: 96, borderRadius: 14 },
   remove: {
     position: "absolute",

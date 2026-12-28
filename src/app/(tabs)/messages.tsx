@@ -190,10 +190,13 @@ function Row({
   now: number;
   scale: number;
 }) {
-  const { person, text, photo, outgoing, createdAt, unread, online } = row;
+  const { person, text, photo, photoCount, outgoing, createdAt, unread, online } =
+    row;
   const time = inboxTime(createdAt, now);
   const today = daysBetween(createdAt, now) <= 0;
-  const preview = (outgoing ? "You: " : "") + (photo ? `📷 ${text || "Photo"}` : text);
+  const photos = photoCount > 1 ? `${photoCount} photos` : "Photo";
+  const preview =
+    (outgoing ? "You: " : "") + (photo ? `📷 ${text || photos}` : text);
   return (
     <Pressable
       testID={`conversation-${person.id}`}

@@ -15,7 +15,7 @@ export function EditProfileButton() {
   const focused = useIsFocused();
   const photo =
     focused && recovered?.purpose.kind === "avatar"
-      ? recovered.photo
+      ? recovered.photos[0]
       : undefined;
   function close() {
     setEditing(false);

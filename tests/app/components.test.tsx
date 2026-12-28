@@ -108,15 +108,16 @@ const outbox = (deliver: () => Promise<Id<"messages">>) => {
     upload: async () => "media" as Id<"media">,
     verify: async () => null,
     deliver,
+    abandon: async () => null,
     newId: () => `c${++sent}`,
   });
 };
 
 test("a sent photo loads from the server once its file here is gone", async () => {
   queue = outbox(async () => messageId);
-  await queue.send("bob" as Id<"profiles">, "", {
+  await queue.send("bob" as Id<"profiles">, "", [{
     uri: "file:///gone.jpg",
-  } as Photo);
+  } as Photo]);
 
   function Delivered() {
     const { sentPhotos } = useSyncExternalStore(queue.subscribe, queue.getState);
@@ -124,7 +125,7 @@ test("a sent photo loads from the server once its file here is gone", async () =
       <ChatPhoto
         photo={{
           ratio: 1,
-          uri: sentPhotos.c1,
+          uri: sentPhotos.c1?.[0],
           onMissing: () => queue.forgetPhoto("c1"),
           messageId,
         }}
@@ -166,9 +167,9 @@ describe("a photo opened full screen while it's being sent", () => {
           }),
     );
     params = { client: "c1" };
-    sent = queue.send("bob" as Id<"profiles">, "", {
+    sent = queue.send("bob" as Id<"profiles">, "", [{
       uri: "file:///a.jpg",
-    } as Photo);
+    } as Photo]);
     await vi.waitFor(() => expect(settle).toBeDefined());
     await render(<ChatPhotoViewer />);
     expect(viewed).toMatchObject({ source: "file:///a.jpg" });
@@ -202,9 +203,9 @@ describe("a photo opened full screen while it's being sent", () => {
   test("stays open while many more are sent, and is forgotten once closed", async () => {
     const sendMore = async () => {
       for (let i = 0; i < 105; i++)
-        await queue.send("carol" as Id<"profiles">, "", {
+        await queue.send("carol" as Id<"profiles">, "", [{
           uri: `file:///more${i}.jpg`,
-        } as Photo);
+        } as Photo]);
     };
     await finish("deliver");
     await act(sendMore);
@@ -228,6 +229,25 @@ describe("a photo opened full screen while it's being sent", () => {
     expect(viewed).toBe(null);
     await act(async () => queue.forgetPhoto("c1"));
     expect(viewed).toBe(null);
+  });
+
+  test("is the one that was tapped, of several", async () => {
+    await finish("deliver");
+    const uris = ["file:///1.jpg", "file:///2.jpg", "file:///3.jpg"];
+    await act(() =>
+      queue.send(
+        "bob" as Id<"profiles">,
+        "",
+        uris.map((uri) => ({ uri }) as Photo),
+      ),
+    );
+    params = { client: "c2", position: "2" };
+    await render(<ChatPhotoViewer key="third" />);
+    expect(viewed).toMatchObject({ source: uris[2] });
+    await loseFile();
+    expect(viewed).toMatchObject({
+      source: { ...fromServer, uri: `${fromServer.uri}/2` },
+    });
   });
 
   test("is unavailable if it also couldn't be sent", async () => {

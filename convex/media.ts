@@ -21,6 +21,7 @@ import {
 } from "./model/cloudinary";
 import { photoExpired } from "./model/errors";
 import { areMutual } from "./model/follows";
+import { maxPhotos } from "./model/photos";
 import { limit, limitEveryone } from "./model/limits";
 import { getViewer, requireViewer } from "./model/viewer";
 import { mediaPurpose } from "./schema";
@@ -377,9 +378,13 @@ export async function discard(ctx: MutationCtx, mediaId: Id<"media">) {
 export async function discardUnused(ctx: MutationCtx, mediaId: Id<"media">) {
   const media = await ctx.db.get("media", mediaId);
   if (!media) return;
-  const [message, post, owner] = await Promise.all([
+  const [message, extra, post, owner] = await Promise.all([
     ctx.db
       .query("messages")
+      .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
+      .first(),
+    ctx.db
+      .query("messagePhotos")
       .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
       .first(),
     ctx.db
@@ -388,9 +393,31 @@ export async function discardUnused(ctx: MutationCtx, mediaId: Id<"media">) {
       .first(),
     ctx.db.get("profiles", media.ownerId),
   ]);
-  if (!message && !post && owner?.avatarMediaId !== mediaId)
+  if (!message && !extra && !post && owner?.avatarMediaId !== mediaId)
     await discard(ctx, mediaId);
 }
+
+/**
+ * Removes chat photos that were uploaded for a message the member then gave up,
+ * instead of keeping them for a day. One that was sent after all stays.
+ */
+export const abandon = mutation({
+  args: { mediaIds: v.array(v.id("media")) },
+  returns: v.null(),
+  handler: async (ctx, { mediaIds }) => {
+    const viewer = await requireViewer(ctx);
+    for (const mediaId of mediaIds.slice(0, maxPhotos)) {
+      const media = await ctx.db.get("media", mediaId);
+      if (
+        media?.ownerId === viewer._id &&
+        media.purpose === "message" &&
+        media.status !== "attached"
+      )
+        await discardUnused(ctx, mediaId);
+    }
+    return null;
+  },
+});
 
 /** Remembers the file until Cloudinary confirms that it's gone. */
 async function deleteFile(ctx: MutationCtx, publicId: string, delay = 0) {

@@ -1,19 +1,23 @@
-import { errorMessage, isPhotoExpired } from "@/errors";
+import { errorMessage, expiredPhotos, isPhotoExpired } from "@/errors";
 import { preparePhoto } from "@/photos/prepare";
 import type { Photo } from "@/photos/picker";
 import type { Id } from "../../convex/_generated/dataModel";
+
+export type OutgoingPhoto = {
+  file: Photo;
+  /** From 0 to 1. */
+  progress: number;
+  /** Set once it's stored, so a retry doesn't send it again. */
+  mediaId?: Id<"media">;
+};
 
 export type Outgoing = {
   clientId: string;
   to: Id<"profiles">;
   text: string;
-  photo?: Photo;
-  /** From 0 to 1, for the photo. */
-  progress: number;
-  /** Set once the photo is stored, so a retry doesn't send it again. */
-  mediaId?: Id<"media">;
-  /** The photo it was last sent with. The server may have the message already. */
-  offered?: Id<"media">;
+  photos: readonly OutgoingPhoto[];
+  /** The photos it was last sent with. The server may have the message already. */
+  offered?: readonly Id<"media">[];
   createdAt: number;
   /** While true it can't be discarded. The server may have it already. */
   delivering?: boolean;
@@ -33,8 +37,10 @@ type Server = {
     clientId: string;
     to: Id<"profiles">;
     text: string;
-    mediaId?: Id<"media">;
+    mediaIds: Id<"media">[];
   }) => Promise<Id<"messages">>;
+  /** Removes uploads whose message was given up, unless it was sent after all. */
+  abandon: (mediaIds: Id<"media">[]) => Promise<unknown>;
   newId: () => string;
 };
 
@@ -42,7 +48,7 @@ type State = {
   /** Newest first. */
   items: readonly Outgoing[];
   /** Files on this phone by clientId, so sent photos aren't downloaded again. */
-  sentPhotos: Readonly<Record<string, string>>;
+  sentPhotos: Readonly<Record<string, readonly string[]>>;
   /**
    * The delivered message by clientId, for photos. Lets a photo that was opened
    * while sending load from the server.
@@ -52,6 +58,9 @@ type State = {
 
 // How many delivered photos to remember. Older ones load from the server.
 const maxRemembered = 100;
+
+// Uploads of one message at the same time. More would only slow each other down.
+const maxUploads = 3;
 
 /** Stops waiting for `work` once aborted, even if it never settles. */
 const unlessAborted = <T>(work: Promise<T>, signal: AbortSignal) =>
@@ -73,8 +82,9 @@ const without = <T>(record: Readonly<Record<string, T>>, key: string) => {
  * Messages on their way out. They outlive the chat screen, not a restart.
  *
  * Photos upload side by side, but each person receives messages in the order
- * they were sent: a text waits for the photo before it. A message that fails
- * steps aside, and rejoins at the end if it's sent again.
+ * they were sent: a text waits for the photos before it. A message is only sent
+ * once all its photos are stored. One that fails steps aside, and rejoins at the
+ * end if it's sent again.
  */
 export class OutboxQueue {
   private state: State = { items: [], sentPhotos: {}, delivered: {} };
@@ -99,7 +109,7 @@ export class OutboxQueue {
   send = (
     to: Id<"profiles">,
     text: string,
-    photo?: Photo,
+    photos: readonly Photo[] = [],
     after: number = 0,
   ) => {
     const newest = this.state.items.find((item) => item.to === to);
@@ -107,8 +117,7 @@ export class OutboxQueue {
       clientId: this.server.newId(),
       to,
       text,
-      photo,
-      progress: 0,
+      photos: photos.map((file) => ({ file, progress: 0 })),
       createdAt: Math.max(
         Date.now(),
         after + 1,
@@ -117,8 +126,11 @@ export class OutboxQueue {
     };
     this.update({
       items: [item, ...this.state.items],
-      sentPhotos: photo
-        ? { ...this.state.sentPhotos, [item.clientId]: photo.uri }
+      sentPhotos: photos.length
+        ? {
+            ...this.state.sentPhotos,
+            [item.clientId]: photos.map(({ uri }) => uri),
+          }
         : this.state.sentPhotos,
     });
     return this.enqueue(item);
@@ -137,16 +149,18 @@ export class OutboxQueue {
    * being delivered it's too late, and it stays until that's settled.
    */
   discard = (clientId: string) => {
-    if (this.find(clientId)?.delivering) return;
+    const item = this.find(clientId);
+    if (!item || item.delivering) return;
     // Its upload may be stuck, and later messages are waiting for it.
     this.running.get(clientId)?.abort();
     this.update({
       items: this.state.items.filter((item) => item.clientId !== clientId),
       sentPhotos: without(this.state.sentPhotos, clientId),
     });
+    this.abandon(item.photos.flatMap(({ mediaId }) => mediaId ?? []));
   };
 
-  /** Has the photo load from the server, because its file here is gone. */
+  /** Has its photos load from the server, because a file here is gone. */
   forgetPhoto = (clientId: string) => {
     if (!(clientId in this.state.sentPhotos)) return;
     this.update({ sentPhotos: without(this.state.sentPhotos, clientId) });
@@ -160,9 +174,9 @@ export class OutboxQueue {
   };
 
   /** All at once, so a photo on screen is always either sending or delivered. */
-  private settle({ clientId, photo }: Outgoing, messageId: Id<"messages">) {
+  private settle({ clientId, photos }: Outgoing, messageId: Id<"messages">) {
     const items = this.state.items.filter((item) => item.clientId !== clientId);
-    if (!photo) return this.update({ items });
+    if (!photos.length) return this.update({ items });
     const delivered = { ...this.state.delivered, [clientId]: messageId };
     const sentPhotos = { ...this.state.sentPhotos };
     const held = new Set(Array.from(this.held, (hold) => hold.clientId));
@@ -180,30 +194,37 @@ export class OutboxQueue {
     const { signal } = controller;
     this.running.set(clientId, controller);
     // One that was sent before goes again as it was: only the server knows if it
-    // arrived, and it recognizes it by the same photo, even one that's gone.
-    const { mediaId: earlier, offered } = item;
+    // arrived, and it recognizes it by the same photos, even ones that are gone.
+    const { offered } = item;
     const ready =
-      earlier && earlier === offered
-        ? Promise.resolve(earlier)
+      offered?.length &&
+      item.photos.every(({ mediaId }, i) => mediaId === offered[i])
+        ? Promise.resolve([...offered])
         : this.prepare(item, signal);
     // Handled below, once it's this message's turn.
     ready.catch(() => {});
     const turn = (this.lastTurn.get(to) ?? Promise.resolve()).then(async () => {
       // Convex holds a send until the phone is back online, so an error here
-      // means the server refused it or the photo didn't upload.
+      // means the server refused it or a photo didn't upload.
       try {
-        const mediaId = await unlessAborted(ready, signal);
+        const mediaIds = await unlessAborted(ready, signal);
         let messageId: Id<"messages">;
         try {
-          messageId = await this.deliver(item, mediaId);
+          messageId = await this.deliver(item, mediaIds);
         } catch (error) {
-          // It can also run out while waiting for its turn.
+          // They can also run out while waiting for their turn.
           if (!isPhotoExpired(error)) throw error;
-          this.change(clientId, { mediaId: undefined, progress: 0 });
+          const gone = expiredPhotos(error) ?? mediaIds;
+          const photos = item.photos.map(({ file }, i) =>
+            gone.includes(mediaIds[i])
+              ? { file, progress: 0 }
+              : { file, progress: 1, mediaId: mediaIds[i] },
+          );
+          this.change(clientId, { photos });
           messageId = await this.deliver(
             item,
             await unlessAborted(
-              this.prepare({ ...item, mediaId: undefined }, signal),
+              this.prepare({ ...item, photos }, signal),
               signal,
             ),
           );
@@ -221,12 +242,12 @@ export class OutboxQueue {
 
   private async deliver(
     { clientId, to, text }: Outgoing,
-    mediaId?: Id<"media">,
+    mediaIds: Id<"media">[],
   ) {
     this.stopIfDiscarded(clientId);
-    this.change(clientId, { delivering: true, offered: mediaId });
+    this.change(clientId, { delivering: true, offered: mediaIds });
     try {
-      return await this.server.deliver({ clientId, to, text, mediaId });
+      return await this.server.deliver({ clientId, to, text, mediaIds });
     } catch (error) {
       this.change(clientId, { delivering: false });
       throw error;
@@ -238,29 +259,63 @@ export class OutboxQueue {
     if (!this.find(clientId)) throw new Error("Discarded");
   }
 
-  private async prepare(
-    { clientId, to, photo, mediaId }: Outgoing,
+  /**
+   * Gets every photo onto the server, a few at a time. After a failure it starts
+   * no more, and waits for the ones under way: a retry then only sends the rest.
+   */
+  private async prepare(item: Outgoing, signal: AbortSignal) {
+    const mediaIds: Id<"media">[] = [];
+    const errors: unknown[] = [];
+    let next = 0;
+    const work = async () => {
+      while (next < item.photos.length && !errors.length) {
+        const position = next++;
+        try {
+          mediaIds[position] = await this.preparePhoto(item, position, signal);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: maxUploads }, work));
+    if (errors.length) throw errors[0];
+    return mediaIds;
+  }
+
+  private preparePhoto(
+    { clientId, to, photos }: Outgoing,
+    position: number,
     signal: AbortSignal,
   ) {
-    if (!photo) return undefined;
-    return await preparePhoto({
+    const { file, mediaId } = photos[position];
+    return preparePhoto({
       mediaId,
       verify: this.server.verify,
       upload: () => {
         this.stopIfDiscarded(clientId);
-        this.change(clientId, { mediaId: undefined, progress: 0 });
+        this.changePhoto(clientId, position, {
+          mediaId: undefined,
+          progress: 0,
+        });
         return this.server.upload(
-          photo,
+          file,
           to,
-          (progress) => this.change(clientId, { progress }),
+          (progress) => this.changePhoto(clientId, position, { progress }),
           signal,
         );
       },
       onUploaded: (fresh) => {
+        // It finished just as the message was discarded.
+        if (!this.find(clientId)) this.abandon([fresh]);
         this.stopIfDiscarded(clientId);
-        this.change(clientId, { mediaId: fresh, progress: 1 });
+        this.changePhoto(clientId, position, { mediaId: fresh, progress: 1 });
       },
     });
+  }
+
+  /** If this fails, the server removes them after a day. */
+  private abandon(mediaIds: Id<"media">[]) {
+    if (mediaIds.length) this.server.abandon(mediaIds).catch(() => {});
   }
 
   private find(clientId: string) {
@@ -273,6 +328,17 @@ export class OutboxQueue {
         item.clientId === clientId ? { ...item, ...values } : item,
       ),
     });
+  }
+
+  private changePhoto(
+    clientId: string,
+    position: number,
+    values: Partial<OutgoingPhoto>,
+  ) {
+    const photos = this.find(clientId)?.photos.map((photo, i) =>
+      i === position ? { ...photo, ...values } : photo,
+    );
+    if (photos) this.change(clientId, { photos });
   }
 
   private update(values: Partial<State>) {

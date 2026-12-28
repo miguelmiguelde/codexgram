@@ -138,6 +138,7 @@ export default defineSchema({
     senderId: v.id("profiles"),
     // The caption when there is a photo, and then it may be empty.
     text: v.string(),
+    // The first photo. Any others are in `messagePhotos`.
     mediaId: v.optional(v.id("media")),
     clientId: v.string(),
   })
@@ -146,8 +147,17 @@ export default defineSchema({
     .index("by_media", ["mediaId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),
 
-  // The next four are separate from `messages` for the same reason as the upload
+  // The next five are separate from `messages` for the same reason as the upload
   // tables above.
+
+  /** The photos of a message after its first one, from position 1. */
+  messagePhotos: defineTable({
+    messageId: v.id("messages"),
+    mediaId: v.id("media"),
+    position: v.number(),
+  })
+    .index("by_message", ["messageId", "position"])
+    .index("by_media", ["mediaId"]),
 
   /**
    * Which messages a member's `unread` stands for: the received ones after this

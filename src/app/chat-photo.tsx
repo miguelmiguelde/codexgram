@@ -7,10 +7,18 @@ import { useLocalSearchParams } from "expo-router";
 import { useEffect } from "react";
 import { api } from "../../convex/_generated/api";
 
-/** `message` once it's delivered, `client` for one sent from this phone. */
+/**
+ * `message` once it's delivered, `client` for one sent from this phone, and
+ * `position` for which of its photos, from 0.
+ */
 export default function ChatPhotoViewer() {
-  const params = useLocalSearchParams<{ message?: string; client?: string }>();
+  const params = useLocalSearchParams<{
+    message?: string;
+    client?: string;
+    position?: string;
+  }>();
   const { items, sentPhotos, delivered, forgetPhoto, hold } = useOutbox();
+  const position = Number(params.position) || 0;
   const client = typeof params.client === "string" ? params.client : "";
   // The outbox only remembers the latest photos, and this one while it's open.
   useEffect(() => hold(client), [hold, client]);
@@ -22,9 +30,11 @@ export default function ChatPhotoViewer() {
   const deleted =
     useQuery(api.messages.hasPhoto, message ? { messageId: message } : "skip") ===
     false;
-  const local: string | undefined = sentPhotos[client];
+  const local: string | undefined = sentPhotos[client]?.[position];
   const remote = useMemberPhoto(
-    local || !message ? undefined : `/chat-photos/${message}/full`,
+    local || !message
+      ? undefined
+      : `/chat-photos/${message}/full${position ? `/${position}` : ""}`,
   );
   const source = local ?? remote.source;
   return (

@@ -3,6 +3,7 @@ import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
 import * as SecureStore from "expo-secure-store";
 import { Alert, Linking, Platform } from "react-native";
+import { maxPhotos } from "../../convex/model/photos";
 import {
   cameraOpenedAt,
   newestSince,
@@ -40,34 +41,50 @@ async function open(
     JSON.stringify({ ...purpose, cameraAt }),
   ).catch(() => {});
   try {
-    return (await launch()).assets?.[0];
+    return (await launch()).assets ?? [];
   } finally {
     await forgetPicker().catch(() => {});
   }
 }
 
-export async function pickPhoto(purpose: PickerPurpose) {
+async function choose(
+  purpose: PickerPurpose,
+  settings: ImagePicker.ImagePickerOptions,
+) {
   try {
     return await open(purpose, () =>
-      ImagePicker.launchImageLibraryAsync(
-        purpose.kind === "avatar" ? square : options,
-      ),
+      ImagePicker.launchImageLibraryAsync(settings),
     );
   } catch {
     Alert.alert("Couldn’t open your photos", "Please try again.");
+    return [];
   }
 }
+
+export const pickPhoto = async (purpose: PickerPurpose) =>
+  (await choose(purpose, purpose.kind === "avatar" ? square : options)).at(0);
+
+/** Up to `limit` photos, in the order they were chosen. */
+export const pickPhotos = (purpose: PickerPurpose, limit: number) =>
+  choose(purpose, {
+    ...options,
+    allowsMultipleSelection: true,
+    orderedSelection: true,
+    selectionLimit: limit,
+  });
 
 export async function takePhoto(purpose: PickerPurpose) {
   try {
     const { granted, canAskAgain } =
       await ImagePicker.requestCameraPermissionsAsync();
     if (granted)
-      return await open(
-        purpose,
-        () => ImagePicker.launchCameraAsync(options),
-        Date.now(),
-      );
+      return (
+        await open(
+          purpose,
+          () => ImagePicker.launchCameraAsync(options),
+          Date.now(),
+        )
+      ).at(0);
     // Declining the system prompt just now needs no second alert.
     if (!canAskAgain)
       Alert.alert(
@@ -87,8 +104,8 @@ export async function takePhoto(purpose: PickerPurpose) {
 }
 
 /**
- * The photo chosen just before Android closed the app, if this same member
- * chose it. Null on iOS, and whenever there's nothing to recover.
+ * The photos chosen just before Android closed the app, if this same member
+ * chose them. More than one is only possible for a chat. Null on iOS, and whenever there's nothing to recover.
  */
 export async function recoverPhoto(userId: string) {
   if (Platform.OS !== "android") return null;
@@ -98,10 +115,12 @@ export async function recoverPhoto(userId: string) {
   const purpose = parsePurpose(saved, userId);
   if (!purpose) return null;
   const result = await ImagePicker.getPendingResultAsync().catch(() => null);
-  const photo =
-    (result && "assets" in result && result.assets?.[0]) ||
-    (await findCameraPhoto(cameraOpenedAt(saved)).catch(() => undefined));
-  return photo ? { purpose, photo } : null;
+  const chosen = (result && "assets" in result && result.assets) || [];
+  const taken = chosen.length
+    ? undefined
+    : await findCameraPhoto(cameraOpenedAt(saved)).catch(() => undefined);
+  const photos = taken ? [taken] : chosen.slice(0, maxPhotos);
+  return photos.length ? { purpose, photos } : null;
 }
 
 /**

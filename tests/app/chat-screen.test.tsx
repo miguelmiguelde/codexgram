@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import ChatScreen from "@/app/chat/[id]";
 import { OutboxProvider } from "@/chat/Outbox";
+import { photoGap, photoRows } from "@/chat/photo-rows";
 import type { Photo } from "@/photos/picker";
 import { getFunctionName } from "convex/server";
 import { ConvexError } from "convex/values";
@@ -17,6 +18,9 @@ const verify = vi.fn();
 const deliver = vi.fn();
 const alert = vi.fn();
 const remove = vi.fn();
+const abandon = vi.fn();
+/** What the gallery returns. */
+const pick = vi.fn();
 const clearMemoryCache = vi.fn(async () => true);
 /** The messages the server has, which a test can change. */
 let history = { results: [] as object[], status: "Exhausted", loadMore: vi.fn() };
@@ -27,7 +31,9 @@ vi.mock("@/feed/use-photo-upload", () => ({
 vi.mock("convex/react", async (original) => ({
   ...(await original<object>()),
   useMutation: (mutation: Parameters<typeof getFunctionName>[0]) =>
-    getFunctionName(mutation) === "messages:remove" ? remove : deliver,
+    ({ "messages:remove": remove, "media:abandon": abandon })[
+      getFunctionName(mutation)
+    ] ?? deliver,
   useQuery: () => ({
     person: { id: "b0b0b0b0b0b0b0b0b0", username: "bob" },
     canSend: true,
@@ -45,7 +51,7 @@ vi.mock("@/session/ConvexSession", () => ({
   useSessionState: () => ({ userId: "u1", photoToken: { peek: () => "t" } }),
 }));
 vi.mock("@/photos/picker", () => ({
-  pickPhoto: async () => chosen,
+  pickPhotos: (...args: unknown[]) => pick(...args),
   takePhoto: async () => chosen,
 }));
 vi.mock("@/photos/MemberPhoto", () => ({ useMemberPhoto: () => ({}) }));
@@ -76,6 +82,7 @@ vi.mock("react-native", () => {
   return {
     ActivityIndicator: Box,
     KeyboardAvoidingView: Box,
+    ScrollView: Box,
     Text: Box,
     View: Box,
     // Only the innermost one handles a tap, as on a phone.
@@ -211,6 +218,8 @@ beforeEach(async () => {
   deliver.mockReset().mockResolvedValue("message");
   alert.mockReset();
   remove.mockReset().mockResolvedValue(null);
+  abandon.mockReset().mockResolvedValue(null);
+  pick.mockReset().mockResolvedValue([chosen]);
   clearMemoryCache.mockClear();
   history = { results: [], status: "Exhausted", loadMore: vi.fn() };
   document.body.innerHTML = "<div></div>";
@@ -315,9 +324,117 @@ describe("cancelling a photo from the chat", () => {
   });
 });
 
+describe("sending several photos", () => {
+  const photos = (count: number, from = 0) =>
+    Array.from({ length: count }, (_, i) => ({ ...chosen, uri: `file:///${from + i}.jpg` }));
+  const previews = () =>
+    document.querySelectorAll('[data-testid^="photo-remove-"]').length;
+  const sentUris = () => upload.mock.calls.map(([{ uri }]) => uri);
+
+  test("shows them first, lets each be removed, and sends the rest together", async () => {
+    pick.mockResolvedValueOnce(photos(3));
+    upload.mockImplementation(async ({ uri }) => `media ${uri}`);
+    await tap("chat-gallery");
+    expect(previews()).toBe(3);
+    expect(upload).not.toHaveBeenCalled();
+    await tap("photo-remove-1");
+    expect(previews()).toBe(2);
+    await write("trip");
+    expect(sentUris()).toEqual(["file:///0.jpg", "file:///2.jpg"]);
+    expect(deliver.mock.calls).toMatchObject([
+      [{ text: "trip", mediaIds: ["media file:///0.jpg", "media file:///2.jpg"] }],
+    ]);
+    expect(previews()).toBe(0);
+  });
+
+  test("a second tap on a removed photo doesn't remove the next one", async () => {
+    pick.mockResolvedValueOnce(photos(3));
+    await tap("chat-gallery");
+    await act(async () => {
+      const button = find("photo-remove-0")!;
+      button.click();
+      button.click();
+    });
+    expect(previews()).toBe(2);
+  });
+
+  test("more can be added up to 10, and no further", async () => {
+    pick.mockResolvedValueOnce(photos(7));
+    await tap("chat-gallery");
+    expect(pick.mock.lastCall![1]).toBe(10);
+    // A gallery that ignores the limit.
+    pick.mockResolvedValueOnce(photos(8, 7));
+    await tap("chat-gallery");
+    expect(pick.mock.lastCall![1]).toBe(3);
+    expect(previews()).toBe(10);
+    await tap("chat-gallery");
+    expect(pick).toHaveBeenCalledTimes(2);
+    expect(alert.mock.lastCall![0]).toBe("10 photos at most");
+    await tap("chat-send");
+    expect(sentUris()).toEqual(photos(10).map(({ uri }) => uri));
+    expect(deliver.mock.calls[0][0].mediaIds).toHaveLength(10);
+  });
+
+  test("removing them all leaves nothing to send", async () => {
+    pick.mockResolvedValueOnce(photos(1));
+    await tap("chat-gallery");
+    await tap("photo-remove-0");
+    await tap("chat-send");
+    expect(deliver).not.toHaveBeenCalled();
+    // Closing the gallery without choosing keeps the ones there are.
+    pick.mockResolvedValueOnce(photos(2)).mockResolvedValueOnce([]);
+    await tap("chat-gallery");
+    await tap("chat-gallery");
+    expect(previews()).toBe(2);
+  });
+
+  test("cancelling stops all of them and gives up what was uploaded", async () => {
+    pick.mockResolvedValueOnce(photos(3));
+    upload.mockResolvedValueOnce("done").mockImplementation(forever);
+    await sendPhoto("stuck");
+    expect(shown()).toContain("Uploading photos…");
+    await tap("cancel-upload");
+    expect(abandon.mock.calls).toEqual([[{ mediaIds: ["done"] }]]);
+    expect(upload.mock.calls.every(([, , , signal]) => signal.aborted)).toBe(true);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(shown()).toBe("");
+  });
+
+  test("a received one shows every photo, and any of them offers to delete it", async () => {
+    await receive([
+      {
+        id: "m2",
+        outgoing: false,
+        text: "",
+        createdAt: 2,
+        photos: Array(4).fill({ ratio: 1 }),
+      },
+    ]);
+    expect(
+      ["", "-1", "-2", "-3", "-4"].map((end) => !!find(`chat-photo-m2${end}`)),
+    ).toEqual([true, true, true, true, false]);
+    await hold("chat-photo-m2-3");
+    await press("Delete for me");
+    expect(remove.mock.calls).toEqual([[{ id: "m2", scope: "me" }]]);
+  });
+});
+
+test.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])(
+  "%i photos fill whole rows, in order",
+  (count) => {
+    const rows = photoRows(count, 236);
+    expect(rows.flatMap(({ start, end }) => [start, end])).toEqual(
+      rows.flatMap((_, i) => [rows[i - 1]?.end ?? 0, rows[i].end]),
+    );
+    expect(rows.at(-1)!.end).toBe(count);
+    for (const { start, end, width } of rows)
+      expect((end - start) * width + (end - start - 1) * photoGap).toBeCloseTo(236);
+  },
+);
+
 describe("deleting a message from the chat", () => {
-  const mine = { id: "m1", outgoing: true, text: "mine", createdAt: 1, clientId: "k1" };
-  const theirs = { id: "m2", outgoing: false, text: "theirs", createdAt: 2 };
+  const mine = { id: "m1", outgoing: true, text: "mine", createdAt: 1, clientId: "k1", photos: [] };
+  const theirs = { id: "m2", outgoing: false, text: "theirs", createdAt: 2, photos: [] };
   const options = () => buttons().map(({ text }) => text);
 
   test("offers both ways for a message I sent, and one for a received one", async () => {
@@ -343,7 +460,7 @@ describe("deleting a message from the chat", () => {
   });
 
   test("works on the photo itself, and says when it fails", async () => {
-    await receive([{ ...theirs, text: "", photo: { ratio: 1 } }]);
+    await receive([{ ...theirs, text: "", photos: [{ ratio: 1 }] }]);
     await hold("chat-photo-m2");
     remove.mockRejectedValueOnce(new ConvexError("Nope."));
     await press("Delete for me");
@@ -361,7 +478,7 @@ describe("deleting a message from the chat", () => {
   });
 
   test("a photo deleted by either member leaves this phone's memory", async () => {
-    const photo = { ...theirs, photo: { ratio: 1 } };
+    const photo = { ...theirs, photos: [{ ratio: 1 }] };
     await receive([photo, mine]);
     // Starting over, for example after reconnecting, isn't a deletion.
     await receive([], "LoadingFirstPage");
