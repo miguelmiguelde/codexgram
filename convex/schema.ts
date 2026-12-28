@@ -109,6 +109,17 @@ export default defineSchema({
     .index("by_overdue", ["overdueAt"]),
 
   /**
+   * How often Cloudinary failed to answer for a row in `mediaDeletions`. Those
+   * times don't count when deciding how soon to look for a late file again.
+   */
+  deletionFailures: defineTable({
+    deletionId: v.id("mediaDeletions"),
+    total: v.number(),
+    // Since its last answer.
+    inARow: v.number(),
+  }).index("by_deletion", ["deletionId"]),
+
+  /**
    * The next batch of a cleanup that has more to do than one can. At most one
    * row, so that only one such cleanup runs at a time.
    */

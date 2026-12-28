@@ -397,6 +397,77 @@ describe("only the first address's deletion is left, still failing", () => {
     await expectClean(s);
   });
 
+  describe("Cloudinary fails when the late file is there", () => {
+    /** Looked for once a day by now. The next look at each address fails. */
+    async function failsOnce(times: number) {
+      const s = await forgotten();
+      s.upgrade();
+      s.recover();
+      await s.settle();
+      await s.hours(72);
+      const failed = new Map<string, number>();
+      s.land(s.id);
+      s.rules.push((method, file) => {
+        const count = failed.get(file) ?? 0;
+        if (method !== "destroy" || count >= times) return undefined;
+        failed.set(file, count + 1);
+        return new Response("", { status: 503 });
+      });
+      return { ...s, failed };
+    }
+    /** Without skipping ahead to whatever is scheduled. */
+    async function minutes(s: Setup, count: number) {
+      for (let i = 0; i < count; i++) {
+        await s.pass(MINUTE);
+        if (i % 30 === 29) {
+          await s.t.mutation(internal.media.sweepDeletions);
+          await s.pass(1);
+        }
+      }
+    }
+
+    test("one 503 costs a minute, not another day", async () => {
+      const s = await failsOnce(1);
+      await minutes(s, 25 * 60);
+      expect(s.failed.size).toBe(2);
+      await expectClean(s);
+      expect(
+        await s.t.run((ctx) => ctx.db.query("deletionFailures").collect()),
+      ).toEqual([]);
+    });
+
+    test("several in a row are tried again within the hour each", async () => {
+      const s = await failsOnce(6);
+      // 1, 2, 4, 8, 16 and 32 minutes after a look that's due within 24.5 hours.
+      await minutes(s, 24.5 * 60 + 70);
+      await expectClean(s);
+    });
+  });
+
+  test("an outage doesn't make later looks for the file rarer", async () => {
+    const s = await forgotten();
+    s.upgrade();
+    const moved = movedFile(s.id);
+    const waiting = async () => (await rowOf(s, moved)) as unknown as {
+      attempts: number;
+      overdueAt: number;
+      lastError?: string;
+    };
+    while (!(await rowOf(s, moved))) await s.pass(MINUTE);
+    s.rules.unshift(() => new Response("", { status: 503 }));
+    for (let i = 0; i < 8 * 60; i++) await s.pass(MINUTE);
+    expect(await waiting()).toMatchObject({ lastError: "Cloudinary 503" });
+    // Still tried every hour at least.
+    const { attempts } = await waiting();
+    for (let i = 0; i < 61; i++) await s.pass(MINUTE);
+    expect((await waiting()).attempts).toBeGreaterThan(attempts);
+    s.rules.length = 0;
+    while ((await waiting()).lastError) await s.pass(MINUTE);
+    // As after its first look, a minute, though it was tried 14 times.
+    expect((await waiting()).attempts).toBeGreaterThan(10);
+    expect((await waiting()).overdueAt - Date.now()).toBeLessThan(2 * MINUTE);
+  });
+
   test("also while the first address goes on failing", async () => {
     const s = await forgotten();
     s.upgrade();

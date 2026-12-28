@@ -56,6 +56,29 @@ async function interruptGallery() {
   return { kept: [kept.uri], chosen: uris(phone.pending.assets) };
 }
 
+/**
+ * The other member's own choice, which Android interrupts by closing only the
+ * screen. The app goes on, and so does whatever Android had for it before.
+ */
+async function expectOnlyTheirs(
+  app: App,
+  draft: { text: string; photos: Photo[] },
+) {
+  void app.pickPhotos(purpose("u2", "b"), 9, draft);
+  await vi.waitFor(() => expect(phone.gallery).toHaveBeenCalledTimes(1));
+  const { currentChoice } = await import("@/photos/picker-lock");
+  const found = await app.recoverPhoto("u2", currentChoice());
+  expect(found?.purpose).toEqual(purpose("u2", "b"));
+  expect(found?.draft).toMatchObject({ text: draft.text });
+  expect(uris(found?.draft?.photos)).toEqual(uris(draft.photos));
+  expect(found?.photos).toEqual([]);
+}
+/** Only the next `count` times. */
+function failsToRead(name: string, count: number) {
+  phone.fails = (what, asked) =>
+    what === "read" && asked === name && count-- > 0;
+}
+
 beforeEach(() => {
   resetPhone();
   vi.useFakeTimers({ toFake: ["Date", "performance"] });
@@ -120,14 +143,192 @@ describe.each([takenKey, "chat-taken.json"])(
       blocked();
       expect(await find(second, "u2")).toBe(null);
       expect(phone.secure.get(recordKey)).not.toContain("n1");
-      // Not even as part of a choice of their own in the same launch.
       expect(phone.pending).toBe(null);
+      // Nor can they open the gallery over what's still unclear.
+      const theirs = { text: "theirs", photos: [photo("theirs")] };
+      await second.pickPhotos(purpose("u2", "b"), 9, theirs);
+      expect(phone.gallery).not.toHaveBeenCalled();
       phone.fails = undefined;
       expect(await find(second, "u2")).toBe(null);
+      // Not even as part of a choice of their own in the same launch.
+      await expectOnlyTheirs(second, theirs);
       expect(await find(await restart(), "u1")).toBe(null);
     });
   },
 );
+
+describe("while it can't be read whose choice was interrupted", () => {
+  const always = () => failsToRead(recordKey, Infinity);
+
+  // The exact moment matters: a later read of the same recovery may work.
+  test.each([1, 2, 3, 4])(
+    "%i failed reads don't give Ana's photos to Ben's next choice",
+    async (count) => {
+      await interruptGallery();
+      const second = await restart();
+      failsToRead(recordKey, count);
+      const theirs = { text: "theirs", photos: [photo("theirs")] };
+      // Whatever Ben tries first, over and over.
+      for (let i = 0; i < 4; i++)
+        expect(await find(second, "u2")).toBe(null);
+      await expectOnlyTheirs(second, theirs);
+      expect(phone.pending).toBe(null);
+    },
+  );
+
+  test("nothing opens, and nothing is lost", async () => {
+    const { chosen } = await interruptGallery();
+    const record = phone.secure.get(recordKey);
+    const second = await restart();
+    always();
+    expect(await find(second)).toBe(null);
+    for (const userId of ["u1", "u2"]) {
+      const draft = { text: "B", photos: [] };
+      expect(await second.pickPhotos(purpose(userId, "b"), 9, draft)).toEqual([]);
+      expect(await second.takePhoto(purpose(userId, "b"), draft)).toBe(undefined);
+      expect(await second.pickPhoto({ kind: "avatar", userId })).toBe(undefined);
+    }
+    expect(phone.gallery).not.toHaveBeenCalled();
+    expect(phone.camera).not.toHaveBeenCalled();
+    expect(phone.secure.get(recordKey)).toBe(record);
+    // Still with Android, as it can't be told whose they are.
+    expect(uris(phone.pending?.assets)).toEqual(chosen);
+    phone.fails = undefined;
+    const found = await find(second);
+    expect(found?.draft?.text).toBe("caption");
+    expect(uris(found?.photos)).toEqual(chosen);
+  });
+
+  test("a single failed read doesn't bring back the caption alone", async () => {
+    const { kept, chosen } = await interruptGallery();
+    const second = await restart();
+    failsToRead(recordKey, 1);
+    expect(await find(second)).toBe(null);
+    const found = await find(second);
+    expect(found?.draft?.text).toBe("caption");
+    expect(uris(found?.draft?.photos)).toEqual(kept);
+    expect(uris(found?.photos)).toEqual(chosen);
+  });
+
+  test("nor does opening the gallery at that moment leave them for that choice", async () => {
+    const { chosen } = await interruptGallery();
+    const second = await restart();
+    failsToRead(recordKey, 1);
+    await second.pickPhotos(purpose("u1", "b"), 9, { text: "B", photos: [] });
+    expect(phone.gallery).not.toHaveBeenCalled();
+    const found = await find(second);
+    expect(found?.purpose).toEqual(purpose());
+    expect(uris(found?.photos)).toEqual(chosen);
+  });
+});
+
+test("photos with no record of whose they are aren't given to anyone", async () => {
+  const app = await restart();
+  phone.pending = { assets: [photo("stray")] };
+  await expectOnlyTheirs(app, { text: "theirs", photos: [] });
+  expect(phone.pending).toBe(null);
+});
+
+describe("when the secure store can't take the chosen photos", () => {
+  const isList = (name: string) => name.startsWith("chat-recovered");
+  const fallback = "file:///cache/chat-handed-over.json";
+  /** Nor can the recovered list, so nothing else has them. */
+  const failsToWrite =
+    (...names: string[]): NonNullable<typeof phone.fails> =>
+    (what, name) =>
+      what === "write" && (names.includes(name) || isList(name));
+
+  test.each([undefined, takenKey, "chat-taken.json"])(
+    "a second restart still has them (consumed IDs unreadable: %s)",
+    async (unread) => {
+      const { kept, chosen } = await interruptGallery();
+      if (unread?.endsWith(".json"))
+        phone.files.set(`file:///cache/${unread}`, { text: "[]", modifiedAt: 0 });
+      const second = await restart();
+      const writes = failsToWrite(recordKey);
+      phone.fails = (what, name) =>
+        writes(what, name) || (what === "read" && name === unread);
+      const early = await find(second);
+      if (unread) expect(early).toBe(null);
+      // Bound to who chose them, and for what.
+      const { choice } = JSON.parse(phone.secure.get(recordKey)!);
+      expect(JSON.parse(phone.files.get(fallback)!.text)).toMatchObject({
+        choice,
+        userId: "u1",
+      });
+      const third = await restart();
+      if (unread) expect(await find(third)).toBe(null);
+      const last = await restart();
+      phone.fails = undefined;
+      const found = await last.recoverPhoto("u1");
+      expect(found?.draft?.text).toBe("caption");
+      expect(uris(found?.draft?.photos)).toEqual(kept);
+      expect(uris(found?.photos)).toEqual(chosen);
+      // Nothing of it stays, or comes back.
+      expect(phone.files.has(fallback)).toBe(false);
+      expect(phone.secure.size).toBe(0);
+      expect(await find(await restart())).toBe(null);
+    },
+  );
+
+  test("the caption isn't recovered alone while that file can't be read", async () => {
+    const { chosen } = await interruptGallery();
+    phone.fails = failsToWrite(recordKey);
+    await find(await restart());
+    const third = await restart();
+    failsToRead("chat-handed-over.json", Infinity);
+    expect(await find(third)).toBe(null);
+    expect(phone.secure.has(recordKey)).toBe(true);
+    phone.fails = undefined;
+    expect(uris((await find(third))?.photos)).toEqual(chosen);
+  });
+
+  test("that file is no good for another member or another choice", async () => {
+    await interruptGallery();
+    phone.fails = failsToWrite(recordKey);
+    await find(await restart());
+    const { text } = phone.files.get(fallback)!;
+    phone.fails = undefined;
+    for (const change of [{ userId: "u2" }, { choice: "another" }]) {
+      const saved = { ...JSON.parse(phone.secure.get(recordKey)!), ...change };
+      const record = phone.secure.get(recordKey)!;
+      phone.secure.set(recordKey, JSON.stringify(saved));
+      phone.files.set(fallback, { text, modifiedAt: 0 });
+      const found = await find(await restart(), saved.userId);
+      expect(found?.photos ?? []).toEqual([]);
+      phone.files.delete("file:///cache/chat-recovered.json");
+      phone.secure.set(recordKey, record);
+    }
+  });
+
+  test("and nothing else can be written, it all waits until something can", async () => {
+    const { kept, chosen } = await interruptGallery();
+    const second = await restart();
+    phone.fails = (what) => what === "write";
+    for (let i = 0; i < 3; i++) expect(await find(second)).toBe(null);
+    await second.pickPhotos(purpose("u1", "b"), 9, { text: "B", photos: [] });
+    expect(phone.gallery).not.toHaveBeenCalled();
+    expect(phone.secure.has(recordKey)).toBe(true);
+    phone.fails = undefined;
+    const found = await find(second);
+    expect(found?.draft?.text).toBe("caption");
+    expect(uris(found?.draft?.photos)).toEqual(kept);
+    expect(uris(found?.photos)).toEqual(chosen);
+  });
+
+  test("and the app is closed before anything can: the message is still there", async () => {
+    const { kept } = await interruptGallery();
+    phone.fails = (what) => what === "write";
+    await find(await restart());
+    const last = await restart();
+    phone.fails = undefined;
+    const found = await find(last);
+    expect(found?.draft?.text).toBe("caption");
+    expect(uris(found?.draft?.photos)).toEqual(kept);
+    // Nowhere to keep them, and Android hands them over once.
+    expect(found?.photos).toEqual([]);
+  });
+});
 
 test("a consumed draft doesn't come back with photos that are still handed over", async () => {
   await interruptGallery();

@@ -84,6 +84,19 @@ async function stopTracking(ctx: MutationCtx, mediaId: Id<"media">) {
   if (tracked) await ctx.db.delete("trackedMoves", tracked._id);
 }
 
+const findFailures = (ctx: QueryCtx, deletionId: Id<"mediaDeletions">) =>
+  ctx.db
+    .query("deletionFailures")
+    .withIndex("by_deletion", (q) => q.eq("deletionId", deletionId))
+    .unique();
+
+/** Forgets about a file, with how often deleting it failed. */
+async function endDeletion(ctx: MutationCtx, id: Id<"mediaDeletions">) {
+  const failures = await findFailures(ctx, id);
+  if (failures) await ctx.db.delete("deletionFailures", failures._id);
+  await ctx.db.delete("mediaDeletions", id);
+}
+
 const findDeletion = (ctx: QueryCtx, publicId: string) =>
   ctx.db
     .query("mediaDeletions")
@@ -547,7 +560,7 @@ export const abandon = mutation({
  */
 async function deleteFile(ctx: MutationCtx, publicId: string, delay = 0) {
   const queued = await findDeletion(ctx, publicId);
-  if (queued) await ctx.db.delete("mediaDeletions", queued._id);
+  if (queued) await endDeletion(ctx, queued._id);
   const id = await ctx.db.insert("mediaDeletions", {
     publicId,
     attempts: 0,
@@ -579,7 +592,7 @@ export const deletionTarget = internalMutation({
       return row.publicId;
     }
     console.error(`${row.publicId} is in use, so it wasn't deleted`);
-    await ctx.db.delete("mediaDeletions", id);
+    await endDeletion(ctx, id);
     return null;
   },
 });
@@ -623,8 +636,7 @@ export const settleDeletion = internalMutation({
   handler: async (ctx, { id, error, missing }) => {
     const row = await ctx.db.get("mediaDeletions", id);
     if (!row) return null;
-    // A minute, 2, 4, up to a day, for as long as it takes.
-    const delay = Math.min(2 ** row.attempts * MINUTE, DAY);
+    const failures = await findFailures(ctx, id);
     const { mediaId, isMoved } = ownerOf(ctx, row.publicId);
     // One that an older backend had begun.
     if (mediaId && !isMoved) await adoptDeletion(ctx, mediaId);
@@ -635,7 +647,12 @@ export const settleDeletion = internalMutation({
         const unsure = missing !== false;
         if (unsure) await trackMoves(ctx, mediaId, true);
         if (unsure && (await openMovesOf(ctx, mediaId).first())) {
-          // It may still arrive. However late, the sweep keeps looking.
+          // It may still arrive. However late, the sweep keeps looking: after
+          // a minute, 2, 4, up to a day.
+          const looks = row.attempts - (failures?.total ?? 0);
+          const delay = Math.min(2 ** Math.max(looks, 0) * MINUTE, DAY);
+          if (failures?.inARow)
+            await ctx.db.patch("deletionFailures", failures._id, { inARow: 0 });
           await ctx.db.patch("mediaDeletions", id, {
             attempts: row.attempts + 1,
             lastError: undefined,
@@ -646,7 +663,7 @@ export const settleDeletion = internalMutation({
         await closeMoves(ctx, mediaId);
         await lookAgain(ctx, mediaId, row.publicId);
       }
-      await ctx.db.delete("mediaDeletions", id);
+      await endDeletion(ctx, id);
       if (mediaId) {
         const places = [publicIdFor(mediaId), ...destinationsOf(mediaId)];
         const left = await Promise.all(
@@ -657,6 +674,15 @@ export const settleDeletion = internalMutation({
       return null;
     }
     console.error(`Deleting ${row.publicId} failed: ${error}`);
+    // On its own scale, however rarely the file is looked for by now: after a
+    // minute, 2, 4, up to an hour, for as long as it takes.
+    const inARow = (failures?.inARow ?? 0) + 1;
+    const delay = Math.min(2 ** (inARow - 1) * MINUTE, 60 * MINUTE);
+    const total = (failures?.total ?? 0) + 1;
+    if (failures)
+      await ctx.db.patch("deletionFailures", failures._id, { inARow, total });
+    else
+      await ctx.db.insert("deletionFailures", { deletionId: id, inARow, total });
     await ctx.db.patch("mediaDeletions", id, {
       attempts: row.attempts + 1,
       lastError: error.slice(0, 300),

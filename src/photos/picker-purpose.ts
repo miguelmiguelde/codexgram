@@ -175,6 +175,16 @@ export function chosenPhotos(saved: string) {
   }
 }
 
+/** The same from the file that stands in for the record. Null if it's for another. */
+export function parseHandedOver(saved: string, id: string, userId: string) {
+  try {
+    const { choice, userId: by } = JSON.parse(saved);
+    return choice === id && by === userId ? chosenPhotos(saved) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** How often its camera photo couldn't be loaded. */
 export function failedTries(saved: string): number {
   try {

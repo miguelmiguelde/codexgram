@@ -22,6 +22,7 @@ import {
   isEmpty,
   newestSince,
   parseDraft,
+  parseHandedOver,
   parsePurpose,
   type ChatDraft,
   type Interrupted,
@@ -62,6 +63,9 @@ const draftFile = () => new File(Paths.cache, "chat-draft.json");
  * the clock can be changed, and another member may have left files here.
  */
 const beforeCameraFile = () => new File(Paths.cache, "camera-before.json");
+
+/** The photos Android handed over, if the secure store couldn't take them. */
+const handedOverFile = () => new File(Paths.cache, "chat-handed-over.json");
 
 /**
  * Choices that are finished with: a screen has them, or they were dropped. Each
@@ -164,19 +168,21 @@ async function dropTaken(evenNow = false) {
 /** What's being added to the record. It must never land after that's gone. */
 let noting: Promise<void> = Promise.resolve();
 
-/** Adds to what's kept for an interrupted choice, as far as the phone lets it. */
-function addToRecord(saved: string, more: { chosen: Photo[] } | { tries: number }) {
-  noting = SecureStore.setItemAsync(
+/** Adds to what's kept for an interrupted choice. */
+const addToRecord = (
+  saved: string,
+  more: { chosen: Photo[] } | { tries: number },
+) =>
+  SecureStore.setItemAsync(
     key,
     JSON.stringify({ ...JSON.parse(saved), ...more }),
-  ).catch(() => {});
-}
+  );
 
 /** Only to be called in turn, by whoever owns the record. */
 async function clearSaved() {
   await noting;
   try {
-    for (const file of [draftFile(), beforeCameraFile()])
+    for (const file of [draftFile(), beforeCameraFile(), handedOverFile()])
       if (file.exists) file.delete();
   } finally {
     setRecordOwner(null);
@@ -261,7 +267,9 @@ async function open(
       // Signed out in the meantime.
       if (currentChoice() !== mine) return;
       if (!recordOwner()) {
-        await keepHandedOver(purpose.userId).catch(warnUnsaved);
+        // Whose choice came before this one, and what Android has for it, has
+        // to be settled first. Otherwise nothing opens.
+        await keepHandedOver(purpose.userId);
         await dropTaken().catch(warnUnsaved);
         // What a restart interrupted is still to be recovered. If it can't be
         // stored elsewhere it stays where it is, and nothing opens.
@@ -390,14 +398,35 @@ export async function recoverPhoto(
       warnUnsaved(error);
     };
     const isFree = () => !recordOwner() || recordOwner() === interrupted;
-    // Before anything that may have to wait or be tried again.
-    if (isFree()) await keepHandedOver(userId).catch(putOff);
-    await dropTaken().catch(warnUnsaved);
-    if (isFree()) {
-      await setAside(userId).catch(putOff);
-      // If that failed, whoever is next has to try it again.
+    const release = () => {
       setRecordOwner(null);
       endChoice(interrupted);
+    };
+    // Before anything that may have to wait. Without it, nothing else may touch
+    // the record: what Android has could end up with another choice.
+    if (isFree())
+      try {
+        await keepHandedOver(userId);
+      } catch (error) {
+        putOff(error);
+        release();
+        return null;
+      }
+    await dropTaken().catch(warnUnsaved);
+    if (isFree()) {
+      try {
+        await setAside(userId);
+      } catch (error) {
+        putOff(error);
+        await noting;
+        // Shown now, it could come back later: nothing here could be written.
+        if (handedOver && !handedOver.isKept) {
+          release();
+          return null;
+        }
+      }
+      // If that failed, whoever is next has to try it again.
+      release();
     }
     if (!isTakenRead) {
       putOff(new Error(unreadTaken));
@@ -502,9 +531,13 @@ const isSameMessage = (a: PickerPurpose, b: PickerPurpose) =>
 
 const newId = () => `${Date.now()} ${Math.random()}`;
 
-/** What Android handed over for a choice, which it does only once. */
-let handedOver: { id: string; photos: Photo[] } | undefined;
+/**
+ * What Android handed over for a choice, which it does only once. `isKept` once
+ * that would survive a restart.
+ */
+let handedOver: { id: string; photos: Photo[]; isKept: boolean } | undefined;
 
+/** Android has nothing left after this, even if it fails. */
 async function askAndroid(): Promise<Photo[]> {
   const result = await ImagePicker.getPendingResultAsync().catch(() => null);
   return (result && "assets" in result && result.assets) || [];
@@ -519,18 +552,54 @@ async function dropHandedOver() {
  * Adds what Android hands over to the record of this member's choice, because
  * Android forgets it when the app closes. This only keeps it: whether it may be
  * recovered is up to `setAside`. Only to be called in turn.
+ *
+ * After this Android has nothing left that a later choice could be given. What
+ * belongs to nobody, or to someone else, is dropped. Throws if it can't be told
+ * whose it is, and then leaves it with Android.
  */
 async function keepHandedOver(userId: string) {
   if (Platform.OS !== "android") return;
   const saved = await SecureStore.getItemAsync(key);
-  if (!saved) return;
-  if (!parsePurpose(saved, userId)) return dropHandedOver();
-  if (chosenPhotos(saved)) return;
+  if (!saved || !parsePurpose(saved, userId)) return dropHandedOver();
   const id = choiceId(saved);
-  if (handedOver?.id !== id) handedOver = { id, photos: await askAndroid() };
+  if (handedOver?.id !== id) {
+    const photos = await askAndroid();
+    handedOver = { id, photos, isKept: !photos.length };
+  }
+  const { photos, isKept } = handedOver;
   // Not waited for here, but before anything else happens to the record.
-  if (handedOver.photos.length)
-    addToRecord(saved, { chosen: handedOver.photos });
+  if (!isKept) noting = keepPhotos(saved, id, userId, photos);
+}
+
+/** With the record, or in a file if the secure store fails. */
+async function keepPhotos(
+  saved: string,
+  id: string,
+  userId: string,
+  photos: Photo[],
+) {
+  try {
+    await addToRecord(saved, { chosen: photos }).catch(() =>
+      handedOverFile().write(
+        JSON.stringify({ choice: id, userId, chosen: photos }),
+      ),
+    );
+    if (handedOver?.id === id) handedOver.isKept = true;
+  } catch (error) {
+    warnUnsaved(error);
+  }
+}
+
+/** Throws if there's a file that can't be read right now. */
+async function savedPhotos(saved: string, id: string, userId: string) {
+  const chosen = chosenPhotos(saved);
+  if (chosen) return chosen;
+  if (handedOver?.id === id && handedOver.photos.length)
+    return handedOver.photos;
+  const file = handedOverFile();
+  return (
+    (file.exists && parseHandedOver(await file.text(), id, userId)) || []
+  );
 }
 
 /**
@@ -538,8 +607,7 @@ async function keepHandedOver(userId: string) {
  * some of it can't be read right now, rather than returning only the rest.
  */
 async function collect(saved: string, id: string, purpose: PickerPurpose) {
-  const chosen =
-    chosenPhotos(saved) ?? (handedOver?.id === id ? handedOver.photos : []);
+  const chosen = await savedPhotos(saved, id, purpose.userId);
   let kept: Awaited<ReturnType<typeof savedDraft>> = null;
   let shot: Awaited<ReturnType<typeof findCameraPhoto>> | undefined;
   try {
@@ -628,7 +696,7 @@ async function loadCameraPhoto(
     // A little less than what `useRecoveredPhoto` waits.
     const pause = 4000 * 2 ** (last ? tries - 1 : 0);
     lastTry = { id, tries, next: performance.now() + Math.min(pause, 48_000) };
-    addToRecord(saved, { tries });
+    noting = addToRecord(saved, { tries }).catch(() => {});
     throw error;
   }
 }
