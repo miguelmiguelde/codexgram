@@ -2,6 +2,7 @@ import { Bubble, type BubbleMessage } from "@/chat/Bubble";
 import { useOutbox } from "@/chat/Outbox";
 import type { Outgoing } from "@/chat/outbox-queue";
 import { dayAbove, mergeMessages, newestSeen } from "@/chat/timeline";
+import { useDeleteMessage } from "@/chat/use-delete-message";
 import { useFeedSession } from "@/feed/FeedSession";
 import { openProfile } from "@/feed/open-profile";
 import { Avatar } from "@/feed/ProfileRow";
@@ -14,7 +15,6 @@ import {
 } from "@/photos/picker";
 import { routeId } from "@/route-id";
 import { useSessionState } from "@/session/ConvexSession";
-import { showError } from "@/show-error";
 import { useLoadOnDemand } from "@/use-load-until";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -76,7 +76,7 @@ function Chat({ id }: { id: string | null }) {
   });
   const { items, sentPhotos, send, retry, discard, forgetPhoto } = useOutbox();
   useForgetDeleted(history, forgetPhoto);
-  const remove = useMutation(api.messages.remove);
+  const showDelete = useDeleteMessage();
   const { width } = useWindowDimensions();
   const s = Math.max(0.87, Math.min(width / 426, 1.12));
   const now = useNow();
@@ -124,43 +124,6 @@ function Chat({ id }: { id: string | null }) {
     ]);
   }
 
-  function showDelete({ id, outgoing }: { id: Id<"messages">; outgoing: boolean }) {
-    const removeFor = (scope: "me" | "everyone") => () =>
-      void remove({ id, scope }).catch((error) =>
-        showError("Couldn’t delete the message", error),
-      );
-    Alert.alert(
-      "Delete message?",
-      undefined,
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Delete for me", style: "destructive", onPress: removeFor("me") },
-        ...(outgoing
-          ? [
-              {
-                text: "Delete for everyone",
-                style: "destructive" as const,
-                onPress: () =>
-                  Alert.alert(
-                    "Delete for everyone?",
-                    "It disappears from both sides of this chat. This can’t be undone.",
-                    [
-                      { text: "Cancel", style: "cancel" },
-                      {
-                        text: "Delete",
-                        style: "destructive",
-                        onPress: removeFor("everyone"),
-                      },
-                    ],
-                  ),
-              },
-            ]
-          : []),
-      ],
-      { cancelable: true },
-    );
-  }
-
   // Newest first keeps the last bubble anchored above the keyboard.
   const messages = mergeMessages<Row>(
     items
@@ -169,7 +132,8 @@ function Chat({ id }: { id: string | null }) {
         key: item.clientId,
         outgoing: true,
         text: item.text,
-        photos: item.photos.map(({ file, progress }) => ({
+        photos: item.photos.map(({ file, progress }, position) => ({
+          position,
           ratio: file.width / file.height || 1,
           uri: file.uri,
           onMissing: () => forgetPhoto(item.clientId),
@@ -184,21 +148,25 @@ function Chat({ id }: { id: string | null }) {
             ? () => discard(item.clientId)
             : undefined,
         onOpenPhoto: (position: number) =>
-          openPhoto(position, { client: item.clientId }),
+          openPhoto(position, { chat: item.to, client: item.clientId }),
       })),
     // The same key as while sending, so the bubble doesn't remount.
     history.results.map((row) => ({
       ...row,
       key: row.clientId ?? row.id,
-      photos: row.photos.map((photo, position) => ({
+      photos: row.photos.map((photo) => ({
         ...photo,
         messageId: row.id,
-        uri: row.clientId && sentPhotos[row.clientId]?.[position],
+        uri: row.clientId && sentPhotos[row.clientId]?.[photo.position],
         onMissing: () => row.clientId && forgetPhoto(row.clientId),
       })),
       onOpenPhoto: (position: number) =>
-        openPhoto(position, { message: row.id, client: row.clientId }),
-      onLongPress: () => showDelete(row),
+        openPhoto(position, {
+          chat: id ?? undefined,
+          message: row.id,
+          client: row.clientId,
+        }),
+      onLongPress: (position?: number) => showDelete(row, position),
     })),
   );
 
@@ -514,7 +482,7 @@ function Chat({ id }: { id: string | null }) {
 
 function openPhoto(
   position: number,
-  params: { message?: string; client?: string },
+  params: { chat?: string; message?: string; client?: string },
 ) {
   // Android would leave it open over the photo.
   Keyboard.dismiss();
@@ -526,8 +494,8 @@ function openPhoto(
 }
 
 /**
- * Lets go of this phone's copies of photos whose messages were deleted, by
- * either member. The server already refuses to send them again.
+ * Lets go of this phone's copies of photos that were deleted, alone or with
+ * their messages, by either member. The server already refuses to send them.
  */
 function useForgetDeleted(
   { results, status }: { results: Delivered[]; status: string },
@@ -537,10 +505,13 @@ function useForgetDeleted(
   useEffect(() => {
     // Starting over isn't a deletion.
     if (status === "LoadingFirstPage") return;
-    const left = new Set(results.map(({ id }) => id));
+    const left = new Map(results.map((row) => [row.id, row]));
     const gone = shown.current.filter(({ id }) => !left.has(id));
+    const fewer = shown.current.some(
+      ({ id, photos }) => photos.length > (left.get(id)?.photos.length ?? 0),
+    );
     shown.current = results.filter(({ photos }) => photos.length);
-    if (!gone.length) return;
+    if (!fewer) return;
     for (const { clientId } of gone) if (clientId) forgetPhoto(clientId);
     // There's no way to remove just one. The others load again when needed.
     Image.clearMemoryCache().catch(() => {});

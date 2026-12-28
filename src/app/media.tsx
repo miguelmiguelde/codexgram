@@ -13,19 +13,14 @@ export default function MediaViewer() {
     <PhotoViewer
       key={id}
       fallback="/home"
-      photo={
-        !id || post === null || photo.failed
-          ? null
-          : post && photo.source
-            ? {
-                source: photo.source,
-                label: post.caption,
-                ratio: post.ratio,
-                cachePolicy: "disk",
-                onError: photo.onError,
-              }
-            : undefined
-      }
+      photo={{
+        key: id ?? "",
+        source: !id || post === null || photo.failed ? null : photo.source,
+        label: post?.caption ?? "",
+        ratio: post?.ratio ?? 1,
+        cachePolicy: "disk",
+        onError: photo.onError,
+      }}
     />
   );
 }

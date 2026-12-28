@@ -11,8 +11,8 @@ export type BubblePhoto = {
   onMissing?: () => void;
   /** The delivered message to load the photo from. */
   messageId?: string;
-  /** Which of its photos this is, from 0. */
-  position?: number;
+  /** Which of its photos this is. It keeps this when others are deleted. */
+  position: number;
   /** Set while uploading. */
   progress?: number;
 };
@@ -38,11 +38,11 @@ export function ChatPhoto({
   onPress,
   onLongPress,
 }: Props) {
-  const { ratio, uri, onMissing, messageId, position = 0, progress } = photo;
+  const { ratio, uri, onMissing, messageId, position, progress } = photo;
   const remote = useMemberPhoto(
     uri || !messageId
       ? undefined
-      : `/chat-photos/${messageId}/thumbnail${position ? `/${position}` : ""}`,
+      : `/chat-photos/${messageId}/thumbnail/${position}`,
   );
   return (
     <Pressable

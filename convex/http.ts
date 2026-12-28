@@ -56,16 +56,18 @@ const photos = (
 
 /**
  * Chat photos, for members of the conversation. A message with several has them
- * at `/chat-photos/<id>/<size>/<position>`, from 0.
+ * at `/chat-photos/<id>/<size>/<position>`. Without one it's the first that
+ * the member can still see.
  */
 http.route({
   pathPrefix: "/chat-photos/",
   method: "GET",
-  handler: photos(async (ctx, messageId, size, position = "0") =>
-    (size === "full" || size === "thumbnail") && /^\d$/.test(position)
+  handler: photos(async (ctx, messageId, size, position) =>
+    (size === "full" || size === "thumbnail") &&
+    (position === undefined || /^\d$/.test(position))
       ? await ctx.runQuery(internal.messages.photoUrl, {
           messageId,
-          position: Number(position),
+          position: position === undefined ? undefined : Number(position),
           size: size === "full" ? "chat" : "chatThumbnail",
         })
       : [],

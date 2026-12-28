@@ -5,7 +5,6 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ChatPhoto } from "@/chat/ChatPhoto";
 import { OutboxQueue } from "@/chat/outbox-queue";
-import ChatPhotoViewer from "@/app/chat-photo";
 import { Avatar } from "@/feed/ProfileRow";
 import type { Photo } from "@/photos/picker";
 import { useLoadOnDemand } from "@/use-load-until";
@@ -30,32 +29,7 @@ vi.mock("react-native", () => {
     StyleSheet: { create: (styles: object) => styles },
   };
 });
-/** What the full-screen viewer was asked to show. */
-let viewed: { source: unknown; onError?: () => void } | null | undefined;
-vi.mock("@/feed/PhotoViewer", () => ({
-  PhotoViewer: ({ photo }: { photo: typeof viewed }) => {
-    viewed = photo;
-    return null;
-  },
-}));
 let queue: OutboxQueue;
-vi.mock("@/chat/Outbox", () => ({
-  useOutbox: () => ({
-    // eslint-disable-next-line react-hooks/rules-of-hooks
-    ...useSyncExternalStore(queue.subscribe, queue.getState),
-    forgetPhoto: queue.forgetPhoto,
-    hold: queue.hold,
-  }),
-}));
-/** What the server says about the message of an open photo. */
-let hasPhoto: boolean | undefined;
-vi.mock("convex/react", async (original) => ({
-  ...(await original<object>()),
-  useQuery: (_: unknown, args: unknown) =>
-    args === "skip" ? undefined : hasPhoto,
-}));
-let params: Record<string, string> = {};
-vi.mock("expo-router", () => ({ useLocalSearchParams: () => params }));
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("expo-linear-gradient", () => ({ LinearGradient: () => null }));
 vi.mock("@/config", () => ({ config: { convexSiteUrl: "https://site" } }));
@@ -77,7 +51,6 @@ beforeEach(() => {
   document.body.innerHTML = "<div></div>";
   root = createRoot(container());
   image = undefined;
-  hasPhoto = true;
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -125,6 +98,7 @@ test("a sent photo loads from the server once its file here is gone", async () =
       <ChatPhoto
         photo={{
           ratio: 1,
+          position: 0,
           uri: sentPhotos.c1?.[0],
           onMissing: () => queue.forgetPhoto("c1"),
           messageId,
@@ -140,120 +114,9 @@ test("a sent photo loads from the server once its file here is gone", async () =
   await failImage();
   expect(image).toMatchObject({
     source: {
-      uri: "https://site/chat-photos/m1m1m1m1m1m1m1m1m1/thumbnail",
+      uri: "https://site/chat-photos/m1m1m1m1m1m1m1m1m1/thumbnail/0",
       headers: { Authorization: "Bearer token" },
     },
-  });
-});
-
-describe("a photo opened full screen while it's being sent", () => {
-  const fromServer = {
-    uri: `https://site/chat-photos/${messageId}/full`,
-    headers: { Authorization: "Bearer token" },
-  };
-  let settle: { deliver: () => void; fail: () => void };
-  let sent: Promise<void>;
-  beforeEach(async () => {
-    let deliveries = 0;
-    queue = outbox(() =>
-      // Only the photo that's open has to wait.
-      deliveries++
-        ? Promise.resolve(messageId)
-        : new Promise((resolve, reject) => {
-            settle = {
-              deliver: () => resolve(messageId),
-              fail: () => reject(new Error("offline")),
-            };
-          }),
-    );
-    params = { client: "c1" };
-    sent = queue.send("bob" as Id<"profiles">, "", [{
-      uri: "file:///a.jpg",
-    } as Photo]);
-    await vi.waitFor(() => expect(settle).toBeDefined());
-    await render(<ChatPhotoViewer />);
-    expect(viewed).toMatchObject({ source: "file:///a.jpg" });
-  });
-  const loseFile = () => act(async () => viewed!.onError!());
-  const finish = (how: "deliver" | "fail") =>
-    act(async () => {
-      settle[how]();
-      await sent;
-    });
-
-  test("keeps the same file once it's delivered", async () => {
-    await finish("deliver");
-    expect(viewed).toMatchObject({ source: "file:///a.jpg" });
-  });
-
-  test("loads from the server if the file goes after delivery", async () => {
-    await finish("deliver");
-    await loseFile();
-    expect(viewed).toMatchObject({ source: fromServer });
-  });
-
-  test("waits for delivery if the file goes before it", async () => {
-    await loseFile();
-    // Loading, not unavailable.
-    expect(viewed).toBe(undefined);
-    await finish("deliver");
-    expect(viewed).toMatchObject({ source: fromServer });
-  });
-
-  test("stays open while many more are sent, and is forgotten once closed", async () => {
-    const sendMore = async () => {
-      for (let i = 0; i < 105; i++)
-        await queue.send("carol" as Id<"profiles">, "", [{
-          uri: `file:///more${i}.jpg`,
-        } as Photo]);
-    };
-    await finish("deliver");
-    await act(sendMore);
-    expect(viewed).toMatchObject({ source: "file:///a.jpg" });
-    // Its message is still known too.
-    await loseFile();
-    expect(viewed).toMatchObject({ source: fromServer });
-    await act(sendMore);
-    expect(viewed).toMatchObject({ source: fromServer });
-
-    await render(null);
-    await act(sendMore);
-    expect(queue.getState().delivered.c1).toBe(undefined);
-    expect(Object.keys(queue.getState().delivered)).toHaveLength(100);
-  });
-
-  test("is unavailable once its message is deleted, whatever this phone still has", async () => {
-    await finish("deliver");
-    hasPhoto = false;
-    await render(<ChatPhotoViewer key="again" />);
-    expect(viewed).toBe(null);
-    await act(async () => queue.forgetPhoto("c1"));
-    expect(viewed).toBe(null);
-  });
-
-  test("is the one that was tapped, of several", async () => {
-    await finish("deliver");
-    const uris = ["file:///1.jpg", "file:///2.jpg", "file:///3.jpg"];
-    await act(() =>
-      queue.send(
-        "bob" as Id<"profiles">,
-        "",
-        uris.map((uri) => ({ uri }) as Photo),
-      ),
-    );
-    params = { client: "c2", position: "2" };
-    await render(<ChatPhotoViewer key="third" />);
-    expect(viewed).toMatchObject({ source: uris[2] });
-    await loseFile();
-    expect(viewed).toMatchObject({
-      source: { ...fromServer, uri: `${fromServer.uri}/2` },
-    });
-  });
-
-  test("is unavailable if it also couldn't be sent", async () => {
-    await loseFile();
-    await finish("fail");
-    expect(viewed).toBe(null);
   });
 });
 

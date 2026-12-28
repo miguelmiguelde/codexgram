@@ -18,8 +18,8 @@ export type BubbleMessage = {
   /** Offered until the photos are ready and their message is being delivered. */
   onCancelUpload?: () => void;
   onOpenPhoto?: (position: number) => void;
-  /** Offers to delete a delivered message. */
-  onLongPress?: () => void;
+  /** Offers to delete a delivered message, or the photo that was held. */
+  onLongPress?: (position?: number) => void;
 };
 
 type Props = {
@@ -61,7 +61,7 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
       <Pressable
         testID={`bubble-${message.key}`}
         onPress={onFailed}
-        onLongPress={onLongPress}
+        onLongPress={onLongPress && (() => onLongPress())}
         // A photo is its own button, with the same label.
         accessible={!photos.length}
         accessibilityRole={onFailed ? "button" : "text"}
@@ -95,8 +95,8 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
               >
                 {photos.slice(start, end).map((photo, i) => (
                   <ChatPhoto
-                    key={start + i}
-                    photo={{ ...photo, position: start + i }}
+                    key={photo.position}
+                    photo={photo}
                     {...size}
                     accessibilityLabel={describe(
                       several
@@ -105,9 +105,11 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
                     )}
                     accessibilityHint={onLongPress && deleteHint}
                     onPress={() =>
-                      onFailed ? onFailed() : message.onOpenPhoto?.(start + i)
+                      onFailed ? onFailed() : message.onOpenPhoto?.(photo.position)
                     }
-                    onLongPress={onLongPress}
+                    onLongPress={
+                      onLongPress && (() => onLongPress(photo.position))
+                    }
                   />
                 ))}
               </View>

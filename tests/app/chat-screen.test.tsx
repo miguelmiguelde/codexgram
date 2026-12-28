@@ -18,6 +18,8 @@ const verify = vi.fn();
 const deliver = vi.fn();
 const alert = vi.fn();
 const remove = vi.fn();
+const removePhoto = vi.fn();
+const navigate = vi.fn();
 const abandon = vi.fn();
 /** What the gallery returns. */
 const pick = vi.fn();
@@ -31,7 +33,11 @@ vi.mock("@/feed/use-photo-upload", () => ({
 vi.mock("convex/react", async (original) => ({
   ...(await original<object>()),
   useMutation: (mutation: Parameters<typeof getFunctionName>[0]) =>
-    ({ "messages:remove": remove, "media:abandon": abandon })[
+    ({
+      "messages:remove": remove,
+      "messages:removePhoto": removePhoto,
+      "media:abandon": abandon,
+    })[
       getFunctionName(mutation)
     ] ?? deliver,
   useQuery: () => ({
@@ -69,7 +75,7 @@ vi.mock("expo-linear-gradient", () => ({ LinearGradient: () => null }));
 vi.mock("expo-router", () => ({
   useLocalSearchParams: () => ({ id: "b0b0b0b0b0b0b0b0b0" }),
   useIsFocused: () => true,
-  router: {},
+  router: { navigate: (...args: unknown[]) => navigate(...args) },
 }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => children,
@@ -218,6 +224,8 @@ beforeEach(async () => {
   deliver.mockReset().mockResolvedValue("message");
   alert.mockReset();
   remove.mockReset().mockResolvedValue(null);
+  removePhoto.mockReset().mockResolvedValue(null);
+  navigate.mockReset();
   abandon.mockReset().mockResolvedValue(null);
   pick.mockReset().mockResolvedValue([chosen]);
   clearMemoryCache.mockClear();
@@ -324,6 +332,9 @@ describe("cancelling a photo from the chat", () => {
   });
 });
 
+const grid = (...positions: number[]) =>
+  positions.map((position) => ({ position, ratio: 1 }));
+
 describe("sending several photos", () => {
   const photos = (count: number, from = 0) =>
     Array.from({ length: count }, (_, i) => ({ ...chosen, uri: `file:///${from + i}.jpg` }));
@@ -407,15 +418,17 @@ describe("sending several photos", () => {
         outgoing: false,
         text: "",
         createdAt: 2,
-        photos: Array(4).fill({ ratio: 1 }),
+        photos: grid(0, 1, 2, 3),
       },
     ]);
     expect(
       ["", "-1", "-2", "-3", "-4"].map((end) => !!find(`chat-photo-m2${end}`)),
     ).toEqual([true, true, true, true, false]);
     await hold("chat-photo-m2-3");
+    await press("All 4 photos");
     await press("Delete for me");
     expect(remove.mock.calls).toEqual([[{ id: "m2", scope: "me" }]]);
+    expect(removePhoto).not.toHaveBeenCalled();
   });
 });
 
@@ -460,7 +473,7 @@ describe("deleting a message from the chat", () => {
   });
 
   test("works on the photo itself, and says when it fails", async () => {
-    await receive([{ ...theirs, text: "", photos: [{ ratio: 1 }] }]);
+    await receive([{ ...theirs, text: "", photos: grid(0) }]);
     await hold("chat-photo-m2");
     remove.mockRejectedValueOnce(new ConvexError("Nope."));
     await press("Delete for me");
@@ -468,6 +481,71 @@ describe("deleting a message from the chat", () => {
       "Couldn’t delete the message",
       "Nope.",
     ]);
+  });
+
+  test("offers one photo of several, or all of them", async () => {
+    // Photo 1 has been deleted before.
+    await receive([{ ...mine, photos: grid(0, 2, 3) }]);
+    await hold("chat-photo-m1-2");
+    expect(options()).toEqual(["Cancel", "All 3 photos", "This photo"]);
+    await press("This photo");
+    expect(alert.mock.lastCall![0]).toBe("Delete this photo?");
+    expect(options()).toEqual(["Cancel", "Delete for me", "Delete for everyone"]);
+    await press("Delete for me");
+    await press("Delete for everyone");
+    expect(alert.mock.lastCall![0]).toBe("Delete for everyone?");
+    await press("Delete");
+    expect(removePhoto.mock.calls).toEqual([
+      [{ id: "m1", position: 2, scope: "me" }],
+      [{ id: "m1", position: 2, scope: "everyone" }],
+    ]);
+    expect(remove).not.toHaveBeenCalled();
+
+    await hold("chat-photo-m1-2");
+    await press("All 3 photos");
+    // The caption goes with them.
+    expect(alert.mock.lastCall!.slice(0, 2)).toEqual([
+      "Delete all 3 photos?",
+      "Their caption is deleted too.",
+    ]);
+    // Holding the caption means the whole message.
+    await hold("bubble-k1");
+    expect(alert.mock.lastCall![0]).toBe("Delete message?");
+  });
+
+  test("one of someone else's photos can only be deleted for me", async () => {
+    await receive([{ ...theirs, photos: grid(0, 1) }]);
+    await hold("chat-photo-m2-1");
+    await press("This photo");
+    expect(options()).toEqual(["Cancel", "Delete for me"]);
+    removePhoto.mockRejectedValueOnce(new ConvexError("Nope."));
+    await press("Delete for me");
+    expect(alert.mock.lastCall!.slice(0, 2)).toEqual([
+      "Couldn’t delete the photo",
+      "Nope.",
+    ]);
+  });
+
+  test("a photo opens as the one it is, whatever was deleted before it", async () => {
+    await receive([{ ...mine, photos: grid(0, 2, 3) }]);
+    await tap("chat-photo-m1-2");
+    expect(navigate).toHaveBeenLastCalledWith({
+      pathname: "/chat-photo",
+      params: {
+        chat: "b0b0b0b0b0b0b0b0b0",
+        message: "m1",
+        client: "k1",
+        position: "2",
+      },
+    });
+  });
+
+  test("a single deleted photo leaves this phone's memory too", async () => {
+    await receive([{ ...theirs, photos: grid(0, 1) }]);
+    await receive([{ ...theirs, photos: grid(1) }]);
+    expect(clearMemoryCache).toHaveBeenCalledTimes(1);
+    expect(find("chat-photo-m2")).toBe(null);
+    expect(find("chat-photo-m2-1")).not.toBe(null);
   });
 
   test("isn't offered for a message that's still being sent", async () => {
@@ -478,7 +556,7 @@ describe("deleting a message from the chat", () => {
   });
 
   test("a photo deleted by either member leaves this phone's memory", async () => {
-    const photo = { ...theirs, photos: [{ ratio: 1 }] };
+    const photo = { ...theirs, photos: grid(0) };
     await receive([photo, mine]);
     // Starting over, for example after reconnecting, isn't a deletion.
     await receive([], "LoadingFirstPage");

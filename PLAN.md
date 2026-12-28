@@ -1,6 +1,6 @@
 # Codexgram — MVP roadmap
 
-**Status** — Social core connected to Convex. Photo posts, likes, comments, follows, profiles, people search and direct messages use live data. Messages can carry up to 10 photos, which only the two members can open. Either member can delete a message for themselves, and its sender for both. Activity is still a placeholder. Group chats are not built.
+**Status** — Social core connected to Convex. Photo posts, likes, comments, follows, profiles, people search and direct messages use live data. Messages can carry up to 10 photos, which only the two members can open. Either member can delete a message, or one of its photos, for themselves, and its sender for both. Activity is still a placeholder. Group chats are not built.
 
 ### Progress notes
 

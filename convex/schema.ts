@@ -147,10 +147,13 @@ export default defineSchema({
     .index("by_media", ["mediaId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),
 
-  // The next five are separate from `messages` for the same reason as the upload
+  // The next seven are separate from `messages` for the same reason as the upload
   // tables above.
 
-  /** The photos of a message after its first one, from position 1. */
+  /**
+   * The photos of a message after its first one, from position 1. A photo keeps
+   * its position, which is how phones name it, when others are deleted.
+   */
   messagePhotos: defineTable({
     messageId: v.id("messages"),
     mediaId: v.id("media"),
@@ -158,6 +161,23 @@ export default defineSchema({
   })
     .index("by_message", ["messageId", "position"])
     .index("by_media", ["mediaId"]),
+
+  /** Single photos one member deleted for themselves. The other sees them. */
+  hiddenPhotos: defineTable({
+    messageId: v.id("messages"),
+    position: v.number(),
+    profileId: v.id("profiles"),
+  }).index("by_message", ["messageId", "profileId"]),
+
+  /** Kept for a message that had photos deleted from it. */
+  photoEdits: defineTable({
+    messageId: v.id("messages"),
+    // Of the message as it was sent. Recognizes a phone sending it again, like
+    // the digest of a deleted message.
+    digest: v.string(),
+    // The position of the photo that is on the message itself now.
+    first: v.number(),
+  }).index("by_message", ["messageId"]),
 
   /**
    * Which messages a member's `unread` stands for: the received ones after this
