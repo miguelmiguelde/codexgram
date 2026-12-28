@@ -142,11 +142,22 @@ export default defineSchema({
     clientId: v.string(),
   })
     .index("by_conversation", ["conversationId"])
+    .index("by_conversation_and_sender", ["conversationId", "senderId"])
     .index("by_media", ["mediaId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),
 
-  // The next two are separate from `messages` for the same reason as the upload
+  // The next three are separate from `messages` for the same reason as the upload
   // tables above.
+
+  /**
+   * Which messages a member's `unread` stands for: the received ones after this
+   * time that they can still see. Missing until it's first needed for chats
+   * from before this table.
+   */
+  readMarks: defineTable({
+    memberId: v.id("conversationMembers"),
+    readAt: v.number(),
+  }).index("by_member", ["memberId"]),
 
   /** Messages one member deleted for themselves. The other still sees them. */
   hiddenMessages: defineTable({
@@ -169,6 +180,8 @@ export default defineSchema({
     senderId: v.id("profiles"),
     clientId: v.string(),
     sentAt: v.number(),
+    // Recognizes the same message without keeping it.
+    digest: v.optional(v.string()),
   })
     .index("by_message", ["messageId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),

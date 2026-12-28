@@ -11,8 +11,8 @@ afterEach(() => {
 
 type Scope = "me" | "everyone";
 
-async function setup() {
-  const { t, friends, join, ...cloudinary } = backend();
+async function setup(options?: Parameters<typeof backend>[0]) {
+  const { t, friends, join, ...cloudinary } = backend(options);
   const [ana, ben] = await friends("ana", "ben");
   const chat = (me: typeof ana, other: typeof ana) => ({
     ...me,
@@ -48,7 +48,13 @@ async function setup() {
       me.as.query(api.messages.hasPhoto, { messageId: id }),
   });
   const rows = (
-    table: "messages" | "media" | "mediaDeletions" | "hiddenMessages" | "deletedMessages",
+    table:
+      | "messages"
+      | "media"
+      | "mediaDeletions"
+      | "hiddenMessages"
+      | "deletedMessages"
+      | "readMarks",
   ) => t.run((ctx) => ctx.db.query(table).collect());
   return {
     t,
@@ -228,6 +234,33 @@ describe("unread counts", () => {
     expect(await ben.unread()).toBe(1);
   });
 
+  test("are right in chats from before read positions were stored", async () => {
+    const { t, ana, ben } = await setup();
+    const ids = [];
+    for (const text of ["one", "two", "three", "four", "five"])
+      ids.push(await ana.say(text));
+    await ben.read(ids[1]);
+    const forget = () =>
+      t.run(async (ctx) => {
+        for (const { _id } of await ctx.db.query("readMarks").collect())
+          await ctx.db.delete("readMarks", _id);
+      });
+    await forget();
+    await ben.remove(ids[1]);
+    expect(await ben.unread()).toBe(3);
+    await forget();
+    await ana.remove(ids[2], "everyone");
+    expect(await ben.unread()).toBe(2);
+    await forget();
+    await ben.read(ids[3]);
+    expect(await ben.unread()).toBe(1);
+    await forget();
+    await ana.say("six");
+    expect(await ben.unread()).toBe(2);
+    await ben.read(ids[4]);
+    expect(await ben.unread()).toBe(1);
+  });
+
   test("don't count deleted messages again when older ones are read", async () => {
     const { ana, ben } = await setup();
     const ids = [];
@@ -390,5 +423,209 @@ describe("photos", () => {
     vi.advanceTimersByTime(60 * 60 * 1000);
     await s.t.mutation(internal.media.sweepDeletions, {});
     await gone(s, photo);
+  });
+});
+
+describe("very long chats", () => {
+  /** Members with Convex's limits on, and a way to add many messages at once. */
+  async function longChat() {
+    const s = await setup({ transactionLimits: true });
+    /** Adds messages the way sending them would, past the rate limit. */
+    async function seed(
+      from: "ana" | "ben",
+      count: number,
+      { text = "", hiddenFor }: { text?: string; hiddenFor?: "ana" | "ben" } = {},
+    ) {
+      const [sender, recipient] = from === "ana" ? [s.ana, s.ben] : [s.ben, s.ana];
+      for (let done = 0; done < count; done += 200) {
+        vi.advanceTimersByTime(5);
+        await s.t.run(async (ctx) => {
+          const sides = await ctx.db.query("conversationMembers").collect();
+          const side = (id: Id<"profiles">) =>
+            sides.find(({ profileId }) => profileId === id)!;
+          const { conversationId } = sides[0];
+          const batch = Math.min(200, count - done);
+          let last!: Id<"messages">;
+          for (let i = 0; i < batch; i++) {
+            last = await ctx.db.insert("messages", {
+              conversationId,
+              senderId: sender.id,
+              text,
+              clientId: `seed${from}${done + i}`,
+            });
+            if (hiddenFor)
+              await ctx.db.insert("hiddenMessages", {
+                messageId: last,
+                conversationId,
+                profileId: s[hiddenFor].id,
+                sentAt: (await ctx.db.get("messages", last))!._creationTime,
+              });
+          }
+          if (hiddenFor) return;
+          const latest = { lastMessageId: last, lastMessageAt: Date.now() };
+          await ctx.db.patch("conversationMembers", side(sender.id)._id, latest);
+          await ctx.db.patch("conversationMembers", side(recipient.id)._id, {
+            ...latest,
+            unread: side(recipient.id).unread + batch,
+          });
+        });
+      }
+    }
+    return { ...s, seed };
+  }
+
+  test("deleting a read message keeps an unread one from long ago", async () => {
+    const { ana, ben, seed } = await longChat();
+    const read = await ana.say("read");
+    await ben.read(read);
+    const unread = await ana.say("unread");
+    // Ben goes on writing without looking, for example from another phone.
+    await seed("ben", 2100);
+    await ben.remove(read);
+    expect(await ben.unread()).toBe(1);
+    await ana.remove(unread, "everyone");
+    expect(await ben.unread()).toBe(0);
+  }, 30_000);
+
+  test("reading part of a long backlog leaves exactly the rest unread", async () => {
+    const { ana, ben, seed, settle } = await longChat();
+    const first = await ana.say("first");
+    await seed("ana", 1200);
+    const middle = await ana.say("middle");
+    await seed("ana", 2100);
+    const count = async () => (await ben.inbox())[0].unread;
+    expect(await count()).toBe(3302);
+    await ben.read(first);
+    expect(await count()).toBe(3301);
+    await ben.read(middle);
+    // In steps, and what arrives or goes meanwhile still counts.
+    const extra = await ana.say("extra");
+    await ana.remove(first, "everyone");
+    await settle();
+    expect(await count()).toBe(2101);
+    await ben.remove(extra);
+    expect(await count()).toBe(2100);
+    await ben.read(first);
+    expect(await count()).toBe(2100);
+    await ben.read(await ana.say("last"));
+    await settle();
+    expect(await ben.unread()).toBe(0);
+  }, 30_000);
+
+  test("the preview is found behind thousands of long deleted messages", async () => {
+    const { ana, ben, seed, settle } = await longChat();
+    await ben.say("oldest");
+    await seed("ben", 3000, { text: "語".repeat(2000), hiddenFor: "ana" });
+    const last = await ben.say("last");
+    await ana.remove(last);
+    await settle();
+    expect(await ana.inbox()).toMatchObject([{ text: "oldest", unread: 1 }]);
+    expect(await ben.inbox()).toMatchObject([{ text: "last" }]);
+  }, 30_000);
+
+  test("a message that arrives during that search stays the preview", async () => {
+    const { ana, ben, seed, settle } = await longChat();
+    await ben.say("oldest");
+    await seed("ben", 1200, { hiddenFor: "ana" });
+    await ana.remove(await ben.say("last"));
+    await ben.say("new");
+    await settle();
+    expect(await ana.inbox()).toMatchObject([{ text: "new" }]);
+  }, 30_000);
+});
+
+test("chats with nothing left don't take up places in the inbox", async () => {
+  const { t, seedProfiles, seedFollows, join } = backend();
+  const ana = await join("ana");
+  const others = await seedProfiles(12);
+  await seedFollows(
+    others.flatMap((id): [typeof id, typeof id][] => [
+      [ana.id, id],
+      [id, ana.id],
+    ]),
+  );
+  const sent = [];
+  for (const [i, id] of others.entries()) sent.push(await ana.send(id, String(i)));
+  for (const id of sent.slice(3, 11))
+    await ana.as.mutation(api.messages.remove, { id, scope: id === sent[5] ? "everyone" : "me" });
+  const inbox = (size: number) =>
+    all((opts) => ana.as.query(api.messages.inbox, opts), size);
+  const { rows, pages } = await inbox(2);
+  expect(rows.map(({ text }) => text)).toEqual(["11", "2", "1", "0"]);
+  // Full pages, so the list never stops at one with nothing on it.
+  expect(pages).toBeLessThanOrEqual(3);
+  await ana.send(others[5], "again");
+  expect((await inbox(20)).rows[0]).toMatchObject({ text: "again" });
+  expect(await t.run((ctx) => ctx.db.query("conversations").collect())).toHaveLength(12);
+});
+
+test("the largest inbox page stays within Convex's limits", async () => {
+  const { t, join, seedProfiles } = backend({ transactionLimits: true });
+  const ana = await join("ana");
+  for (let i = 0; i < 4; i++) {
+    const others = await seedProfiles(125, `p${i}_`);
+    await t.run(async (ctx) => {
+      for (const otherId of others) {
+        const conversationId = await ctx.db.insert("conversations", {});
+        const lastMessageId = await ctx.db.insert("messages", {
+          conversationId,
+          senderId: otherId,
+          text: "hi",
+          clientId: "",
+        });
+        const pair = [ana.id, otherId];
+        for (const profileId of pair)
+          await ctx.db.insert("conversationMembers", {
+            conversationId,
+            profileId,
+            otherId: pair.find((id) => id !== profileId)!,
+            lastMessageId,
+            lastMessageAt: Date.now(),
+            unread: 0,
+          });
+        await ctx.db.insert("follows", { followerId: ana.id, followingId: otherId });
+        await ctx.db.insert("follows", { followerId: otherId, followingId: ana.id });
+      }
+    });
+  }
+  const { page: rows } = await ana.as.query(api.messages.inbox, page(500));
+  expect(rows).toHaveLength(500);
+}, 30_000);
+
+describe("the client ID of a deleted message", () => {
+  test("can't be reused for something else, which would be lost", async () => {
+    const s = await setup();
+    const cat = await s.join("cat");
+    await cat.follow(s.ana.id);
+    await s.ana.follow(cat.id);
+    const id = await s.ana.say("hello", { clientId: "same" });
+    await s.ana.remove(id, "everyone");
+    const differently = "already sent differently";
+    await expect(s.ana.say("other", { clientId: "same" })).rejects.toThrow(differently);
+    await expect(s.ana.send(cat.id, "hello", { clientId: "same" })).rejects.toThrow(differently);
+    const mediaId = await s.ana.upload("message", s.ben.id);
+    await expect(s.ana.say("hello", { clientId: "same", mediaId })).rejects.toThrow(differently);
+    // The photo is still there to send properly.
+    expect(await s.ana.say(" hello ", { clientId: "same" })).toBe(id);
+    await s.ana.say("other", { clientId: "new", mediaId });
+    expect(await s.ben.texts()).toEqual(["other"]);
+    // It's only the sender's own.
+    await s.ben.say("mine", { clientId: "same" });
+    expect(JSON.stringify(await s.rows("deletedMessages"))).not.toContain("hello");
+  });
+
+  test("still works for a photo the phone had to upload again", async () => {
+    const s = await setup();
+    const { id } = await s.ana.photo("look", "same");
+    await s.ana.remove(id, "everyone");
+    await s.settle();
+    // The first upload is gone, so the outbox makes another for the same message.
+    const again = await s.ana.upload("message", s.ben.id);
+    expect(await s.ana.say("look", { clientId: "same", mediaId: again })).toBe(id);
+    await expect(s.ana.say("look", { clientId: "same" })).rejects.toThrow("differently");
+    expect(await s.ben.texts()).toEqual([]);
+    expect(await s.rows("media")).toEqual([]);
+    await s.settle();
+    expect([...s.files]).toEqual([]);
   });
 });

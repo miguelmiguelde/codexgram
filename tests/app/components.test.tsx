@@ -242,11 +242,20 @@ describe("loading more of a list", () => {
   const loadMore = vi.fn();
   let renders = 0;
   let reachEnd: () => void;
-  function List({ status, shown }: { status: Status; shown: number }) {
+  function List({
+    status,
+    shown,
+    of,
+  }: {
+    status: Status;
+    shown: number;
+    of?: string;
+  }) {
     renders++;
     const onEnd = useLoadOnDemand({ status, loadMore }, shown, {
       atLeast: 3,
       count: 10,
+      of,
     });
     useEffect(() => {
       reachEnd = onEnd;
@@ -270,6 +279,17 @@ describe("loading more of a list", () => {
     expect(loadMore).toHaveBeenCalledTimes(2);
     await show("LoadingMore", 5);
     await show("CanLoadMore", 6);
+    expect(loadMore).toHaveBeenCalledTimes(2);
+  });
+
+  test("starts over when the screen switches to another list", async () => {
+    await show("CanLoadMore", 5);
+    await act(async () => reachEnd());
+    expect(loadMore).toHaveBeenCalledTimes(1);
+    // Enough on the other one, though fewer than were wanted here.
+    await render(<List status="CanLoadMore" shown={4} of="unread" />);
+    expect(loadMore).toHaveBeenCalledTimes(1);
+    await act(async () => reachEnd());
     expect(loadMore).toHaveBeenCalledTimes(2);
   });
 

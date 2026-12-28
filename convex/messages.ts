@@ -3,8 +3,10 @@ import {
   paginationResultValidator,
 } from "convex/server";
 import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
+  internalMutation,
   internalQuery,
   mutation,
   query,
@@ -21,8 +23,9 @@ import { profileView, viewsFor } from "./model/views";
 import { presence } from "./presence";
 
 const maxLength = 2000;
-// Bounds how far back an old acknowledgment is worked out.
-const maxScanned = 2000;
+// How many messages one step goes through. Convex reads at most 16 MB at a time,
+// and a message can take 6 KB. Deleting one can take a step for each member.
+const batch = 500;
 const nothing = { page: [], isDone: true, continueCursor: "" };
 
 /**
@@ -73,44 +76,192 @@ const findDeleted = (ctx: QueryCtx, messageId: Id<"messages">) =>
     .withIndex("by_message", (q) => q.eq("messageId", messageId))
     .unique();
 
-/**
- * The messages a member can still see, newest first. Goes through the hidden
- * ones alongside, which takes two index ranges however many there are.
- */
-async function* visibleTo(
+/** Which of a page of messages, in order, a member deleted for themselves. */
+async function hiddenAmong(
   ctx: QueryCtx,
   { conversationId, profileId }: Doc<"conversationMembers">,
-  after = 0,
+  page: Doc<"messages">[],
 ) {
-  const hides = ctx.db
+  const times = page.map(({ _creationTime }) => _creationTime);
+  if (!times.length) return new Set<Id<"messages">>();
+  const hides = await ctx.db
     .query("hiddenMessages")
     .withIndex("by_side", (q) =>
       q
         .eq("conversationId", conversationId)
         .eq("profileId", profileId)
-        .gt("sentAt", after),
+        .gte("sentAt", Math.min(...times))
+        .lte("sentAt", Math.max(...times)),
     )
-    .order("desc")
-    [Symbol.asyncIterator]();
-  try {
-    const hidden = new Set<Id<"messages">>();
-    let next = await hides.next();
-    const messages = ctx.db
-      .query("messages")
-      .withIndex("by_conversation", (q) =>
-        q.eq("conversationId", conversationId).gt("_creationTime", after),
-      )
-      .order("desc");
-    for await (const message of messages) {
-      while (!next.done && next.value.sentAt >= message._creationTime) {
-        hidden.add(next.value.messageId);
-        next = await hides.next();
-      }
-      if (!hidden.delete(message._id)) yield message;
+    .collect();
+  return new Set(hides.map(({ messageId }) => messageId));
+}
+
+/** What the other member sent, by when. */
+const received = (
+  ctx: QueryCtx,
+  { conversationId, otherId }: Doc<"conversationMembers">,
+  after = 0,
+  through = Infinity,
+) =>
+  ctx.db
+    .query("messages")
+    .withIndex("by_conversation_and_sender", (q) =>
+      q
+        .eq("conversationId", conversationId)
+        .eq("senderId", otherId)
+        .gt("_creationTime", after)
+        .lte("_creationTime", through),
+    );
+
+const findMark = (ctx: QueryCtx, memberId: Id<"conversationMembers">) =>
+  ctx.db
+    .query("readMarks")
+    .withIndex("by_member", (q) => q.eq("memberId", memberId))
+    .unique();
+
+async function setMark(
+  ctx: MutationCtx,
+  memberId: Id<"conversationMembers">,
+  readAt: number,
+) {
+  const mark = await findMark(ctx, memberId);
+  if (mark) await ctx.db.patch("readMarks", mark._id, { readAt });
+  else await ctx.db.insert("readMarks", { memberId, readAt });
+}
+
+/**
+ * The time up to which a member with unread messages has read everything. For a
+ * chat from before these were stored, it's worked out from the count: the
+ * unread ones are the newest that many.
+ */
+async function readUpTo(ctx: MutationCtx, side: Doc<"conversationMembers">) {
+  const mark = await findMark(ctx, side._id);
+  if (mark) return { readAt: mark.readAt, unread: side.unread };
+  let readAt = 0;
+  let unread = 0;
+  let scanned = 0;
+  for await (const { _id, _creationTime } of received(ctx, side).order("desc")) {
+    const hidden = await isHidden(ctx, _id, side.profileId);
+    // Longer backlogs than this start over from here.
+    if (scanned++ === 2 * batch || (!hidden && unread === side.unread)) {
+      readAt = _creationTime;
+      break;
     }
-  } finally {
-    await hides.return?.();
+    if (!hidden) unread++;
   }
+  await setMark(ctx, side._id, readAt);
+  if (unread !== side.unread)
+    await ctx.db.patch("conversationMembers", side._id, { unread });
+  return { readAt, unread };
+}
+
+/** Marks everything received up to a time as read, in steps if it's a lot. */
+async function readThrough(
+  ctx: MutationCtx,
+  side: Doc<"conversationMembers">,
+  through: number,
+) {
+  if (!side.unread) return;
+  const { readAt, unread } = await readUpTo(ctx, side);
+  if (through <= readAt) return;
+  const rows = await received(ctx, side, readAt, through).take(batch);
+  let left = unread;
+  for (const { _id } of rows)
+    if (!(await isHidden(ctx, _id, side.profileId))) left--;
+  const complete = rows.length < batch;
+  // The count and the mark move together, so messages that arrive or go before
+  // the next step are counted right.
+  await setMark(ctx, side._id, complete ? through : rows.at(-1)!._creationTime);
+  await ctx.db.patch("conversationMembers", side._id, {
+    unread: Math.max(left, 0),
+  });
+  if (!complete)
+    await ctx.scheduler.runAfter(0, internal.messages.continueReading, {
+      memberId: side._id,
+      through,
+    });
+}
+
+export const continueReading = internalMutation({
+  args: { memberId: v.id("conversationMembers"), through: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { memberId, through }) => {
+    const side = await ctx.db.get("conversationMembers", memberId);
+    if (side) await readThrough(ctx, side, through);
+    return null;
+  },
+});
+
+/**
+ * Replaces a member's preview, which is about to go, with the newest message
+ * before it that they can still see. If they deleted very many in a row it
+ * takes several steps, and the chat isn't in their inbox until it's found.
+ */
+async function findPreview(
+  ctx: MutationCtx,
+  side: Doc<"conversationMembers">,
+  before: number,
+) {
+  const older = ctx.db
+    .query("messages")
+    .withIndex("by_conversation", (q) =>
+      q.eq("conversationId", side.conversationId).lt("_creationTime", before),
+    )
+    .order("desc");
+  let scanned = 0;
+  for await (const { _id, _creationTime } of older) {
+    if (!(await isHidden(ctx, _id, side.profileId))) {
+      await ctx.db.patch("conversationMembers", side._id, {
+        lastMessageId: _id,
+        lastMessageAt: _creationTime,
+      });
+      return;
+    }
+    if (++scanned === batch) {
+      await ctx.scheduler.runAfter(0, internal.messages.continuePreview, {
+        memberId: side._id,
+        replacing: side.lastMessageId,
+        before: _creationTime,
+      });
+      return;
+    }
+  }
+  // Nothing left, which `inbox` skips until the next message.
+  await ctx.db.patch("conversationMembers", side._id, { lastMessageAt: -1 });
+}
+
+export const continuePreview = internalMutation({
+  args: {
+    memberId: v.id("conversationMembers"),
+    replacing: v.id("messages"),
+    before: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, { memberId, replacing, before }) => {
+    const side = await ctx.db.get("conversationMembers", memberId);
+    // Otherwise a newer message has become the preview.
+    if (side?.lastMessageId === replacing) await findPreview(ctx, side, before);
+    return null;
+  },
+});
+
+/** Tells apart two messages sent with the same client ID, without the text. */
+async function digestOf(
+  { messageId, text, photo }: {
+    messageId: Id<"messages">;
+    text: string;
+    photo: boolean;
+  },
+) {
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    // The ID keeps equal messages from having equal digests.
+    new TextEncoder().encode(JSON.stringify([messageId, photo, text])),
+  );
+  return Array.from(new Uint8Array(bytes), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
 }
 
 const inboxRow = v.object({
@@ -139,7 +290,10 @@ export const inbox = query({
     if (!viewer) return nothing;
     const sides = ctx.db
       .query("conversationMembers")
-      .withIndex("by_recent", (q) => q.eq("profileId", viewer._id))
+      .withIndex("by_recent", (q) =>
+        // Negative once the member has deleted everything in it.
+        q.eq("profileId", viewer._id).gte("lastMessageAt", 0),
+      )
       .order("desc");
     const result = await (
       unreadOnly ? sides.filter((q) => q.gt(q.field("unread"), 0)) : sides
@@ -152,7 +306,7 @@ export const inbox = query({
           ctx.db.get("messages", side.lastMessageId),
           areMutual(ctx, viewer._id, side.otherId),
         ]);
-        // Kept on the last message when the member has deleted all of them.
+        // Only while the next preview is still being looked for.
         if (!last || (await isHidden(ctx, last._id, viewer._id))) return null;
         const rooms = mutual
           ? await presence.listUser(ctx, side.otherId, true, 1)
@@ -277,9 +431,10 @@ export const list = query({
       )
       .order("desc")
       .paginate(paginationOpts);
+    const hidden = await hiddenAmong(ctx, side, result.page);
     const rows = await Promise.all(
       result.page.map(async (row) => {
-        if (await isHidden(ctx, row._id, viewer._id)) return null;
+        if (hidden.has(row._id)) return null;
         const outgoing = row.senderId === viewer._id;
         const media = row.mediaId && (await ctx.db.get("media", row.mediaId));
         return {
@@ -376,7 +531,26 @@ export const send = mutation({
         q.eq("senderId", viewer._id).eq("clientId", clientId),
       )
       .unique();
-    if (deleted) return deleted.messageId;
+    if (deleted) {
+      const side = await findSide(ctx, viewer._id, to);
+      const { messageId, digest } = deleted;
+      if (
+        deleted.conversationId !== side?.conversationId ||
+        (digest &&
+          digest !== (await digestOf({ messageId, text, photo: !!mediaId })))
+      )
+        throw new ConvexError("This message was already sent differently.");
+      // The phone uploads the photo again when the first one is gone.
+      const again = mediaId && (await ctx.db.get("media", mediaId));
+      if (
+        again &&
+        again.ownerId === viewer._id &&
+        again.purpose === "message" &&
+        again.status !== "attached"
+      )
+        await discardUnused(ctx, mediaId);
+      return messageId;
+    }
 
     if (!text && !mediaId) throw new ConvexError("Write a message first.");
     if (text.length > maxLength)
@@ -403,6 +577,11 @@ export const send = mutation({
       findSide(ctx, viewer._id, to),
       findSide(ctx, to, viewer._id),
     ]);
+    // Nothing was unread, so everything up to the message before this one is read.
+    if (theirs && !theirs.unread) {
+      const previous = await received(ctx, theirs).order("desc").first();
+      await setMark(ctx, theirs._id, previous?._creationTime ?? 0);
+    }
     const conversationId =
       mine?.conversationId ?? (await ctx.db.insert("conversations", {}));
     const lastMessageId = await ctx.db.insert("messages", {
@@ -427,14 +606,16 @@ export const send = mutation({
         ...latest,
         unread: theirs.unread + 1,
       });
-    else
-      await ctx.db.insert("conversationMembers", {
+    else {
+      const memberId = await ctx.db.insert("conversationMembers", {
         ...latest,
         conversationId,
         profileId: to,
         otherId: viewer._id,
         unread: 1,
       });
+      await setMark(ctx, memberId, 0);
+    }
     return lastMessageId;
   },
 });
@@ -448,30 +629,16 @@ async function leaveOut(
   side: Doc<"conversationMembers">,
   message: Doc<"messages">,
 ) {
-  const changes: Partial<Doc<"conversationMembers">> = {};
   if (side.unread && message.senderId !== side.profileId) {
-    // The unread ones are the newest received, so this is one of them unless
-    // that many came after it.
-    let newer = 0;
-    let scanned = 0;
-    for await (const { senderId } of visibleTo(
-      ctx,
-      side,
-      message._creationTime,
-    )) {
-      if (senderId !== side.profileId) newer++;
-      if (newer === side.unread || ++scanned === maxScanned) break;
-    }
-    if (newer < side.unread) changes.unread = side.unread - 1;
+    const { readAt, unread } = await readUpTo(ctx, side);
+    if (message._creationTime > readAt)
+      await ctx.db.patch("conversationMembers", side._id, {
+        unread: Math.max(unread - 1, 0),
+      });
   }
+  // Everything after the preview is already gone.
   if (side.lastMessageId === message._id)
-    for await (const { _id, _creationTime } of visibleTo(ctx, side)) {
-      if (_id === message._id) continue;
-      changes.lastMessageId = _id;
-      changes.lastMessageAt = _creationTime;
-      break;
-    }
-  await ctx.db.patch("conversationMembers", side._id, changes);
+    await findPreview(ctx, side, message._creationTime);
 }
 
 /** Removes a message for both members, and its photo with it. */
@@ -496,6 +663,11 @@ async function erase(ctx: MutationCtx, message: Doc<"messages">) {
     senderId,
     clientId,
     sentAt: message._creationTime,
+    digest: await digestOf({
+      messageId,
+      text: message.text,
+      photo: !!message.mediaId,
+    }),
   });
   // Queued in the same transaction, and retried until Cloudinary confirms it.
   if (message.mediaId) await discardUnused(ctx, message.mediaId);
@@ -557,14 +729,7 @@ export const markRead = mutation({
     const seen = message ?? (await findDeleted(ctx, through));
     if (seen?.conversationId !== side.conversationId) return null;
     const seenAt = "sentAt" in seen ? seen.sentAt : seen._creationTime;
-    // Newest first, stopping once the count can't get any lower.
-    let unread = 0;
-    let scanned = 0;
-    for await (const { senderId } of visibleTo(ctx, side, seenAt)) {
-      if (senderId !== viewer._id) unread++;
-      if (unread === side.unread || ++scanned === maxScanned) return null;
-    }
-    await ctx.db.patch("conversationMembers", side._id, { unread });
+    await readThrough(ctx, side, seenAt);
     return null;
   },
 });

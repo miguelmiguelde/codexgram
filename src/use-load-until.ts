@@ -22,18 +22,21 @@ export function useLoadUntil(
 /**
  * For an endless list whose pages can come back empty, or be hidden. Returns
  * what to call at the end of the list, which only asks once for each end. This
- * then keeps loading until something new is shown, or nothing is left.
+ * then keeps loading until something new is shown, or nothing is left. A screen
+ * that switches between lists names the one it shows in `of`.
  */
 export function useLoadOnDemand(
   list: Paginated,
   shown: number,
-  { atLeast, count }: { atLeast: number; count: number },
+  { atLeast, count, of }: { atLeast: number; count: number; of?: string },
 ) {
-  const [wanted, setWanted] = useState(atLeast);
+  const [asked, setAsked] = useState({ of, wanted: atLeast });
+  const wanted = asked.of === of ? asked.wanted : atLeast;
   useLoadUntil(list, shown < wanted, count);
   const { status } = list;
   return useCallback(() => {
     // At the real end, asking would only render everything again.
-    if (status !== "Exhausted") setWanted(Math.max(atLeast, shown + 1));
-  }, [status, shown, atLeast]);
+    if (status !== "Exhausted")
+      setAsked({ of, wanted: Math.max(atLeast, shown + 1) });
+  }, [status, shown, atLeast, of]);
 }
