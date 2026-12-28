@@ -1,11 +1,11 @@
-import { Directory, File, Paths } from "expo-file-system";
+import { File, Paths } from "expo-file-system";
 import { Image } from "expo-image";
 import * as SecureStore from "expo-secure-store";
-import { forgetOthers, forgetPicker } from "@/photos/picker";
+import { forgetOthers, forgetPicker, pickedFiles } from "@/photos/picker";
 import { inTurn } from "@/photos/picker-lock";
 import { cleanUp } from "./cleanup";
 
-/** Holds when the session ended, so a later cleanup spares what came after. */
+/** Different for each session that ended. */
 const pendingKey = "cleanup-pending";
 
 const imageCaches = {
@@ -15,21 +15,51 @@ const imageCaches = {
 const report = (failed: string[]) =>
   console.warn(`Couldn’t clear ${failed.join(", ")}. Trying again later.`);
 
-/** Deletes the copies the photo picker and camera made, up to `until`. */
-function deletePicked(until = Infinity) {
-  const picked = new Directory(Paths.cache, "ImagePicker");
-  if (!picked.exists) return;
-  if (until === Infinity) picked.delete();
-  else
-    for (const file of picked.list())
-      if (file instanceof File && (file.lastModified ?? Infinity) <= until)
-        file.delete();
+/**
+ * Which files the member left, by name. Their dates don't tell, because the
+ * phone's clock can be changed. Names are random and never used again.
+ */
+const listFile = () => new File(Paths.cache, "cleanup-files.json");
+const nameOf = ({ uri }: { uri: string }) => uri.split("/").at(-1)!;
+
+async function readList() {
+  try {
+    const names: unknown = JSON.parse(await listFile().text());
+    return Array.isArray(names) ? new Set<unknown>(names) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Every one of them that can be, before complaining about the others. */
+function deleteAll(files: File[]) {
+  let failure: unknown;
+  for (const file of files)
+    try {
+      file.delete();
+    } catch (error) {
+      failure ??= error;
+    }
+  if (failure) throw failure;
 }
 
 /** Not if another session has ended since, which has its own to finish. */
 async function removeMark(mark: string) {
-  if ((await SecureStore.getItemAsync(pendingKey)) === mark)
-    await SecureStore.deleteItemAsync(pendingKey);
+  if ((await SecureStore.getItemAsync(pendingKey)) !== mark) return;
+  await SecureStore.deleteItemAsync(pendingKey);
+  if (listFile().exists) listFile().delete();
+}
+
+/** Does it now, and says how it went when asked. */
+function tryTo<T>(work: () => T): () => T {
+  try {
+    const result = work();
+    return () => result;
+  } catch (error) {
+    return () => {
+      throw error;
+    };
+  }
 }
 
 /** Waits for its step without counting as unhandled until then. */
@@ -47,10 +77,20 @@ function step(work: Promise<unknown>) {
  * of theirs is removed however long the rest takes.
  */
 export function clearMemberData() {
-  const endedAt = Date.now();
-  const mark = String(endedAt);
+  const mark = `${Date.now()} ${Math.random()}`;
   const choice = step(forgetPicker());
-  const files = step(inTurn(async () => deletePicked(endedAt)));
+  // Listed before anyone else can add to them.
+  const listed = tryTo(pickedFiles);
+  const files = step(
+    inTurn(async () => {
+      const theirs = listed();
+      // First, so a cleanup that's cut short knows what's left to delete.
+      await listFile()
+        .write(JSON.stringify(theirs.map(nameOf)))
+        .catch(() => {});
+      deleteAll(theirs.filter((file) => file.exists));
+    }),
+  );
   return cleanUp({
     steps: {
       ...imageCaches,
@@ -77,11 +117,13 @@ export async function finishClearing(userId: string) {
       mark = await SecureStore.getItemAsync(pendingKey);
       if (!mark) return;
       const isKept = await forgetOthers(userId);
-      const until = Number(mark);
-      if (until) deletePicked(until);
-      // Marked by a version that didn't say when. Tried again next time.
-      else if (isKept) return false;
-      else deletePicked();
+      const theirs = await readList();
+      // Marked by a version that didn't list them, so they can't be told from
+      // this member's. Tried again next time.
+      if (!theirs && isKept) return false;
+      deleteAll(
+        pickedFiles().filter((file) => !theirs || theirs.has(nameOf(file))),
+      );
     }),
   );
   await picked().catch(() => {});

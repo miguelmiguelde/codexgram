@@ -15,19 +15,47 @@ export type Unsent = { text: string; photos: ImagePickerAsset[] };
  */
 export type ChatDraft = Unsent & { held?: Unsent[] };
 
+/** A choice that Android interrupted, with everything it takes to finish it. */
+export type Interrupted = {
+  id: string;
+  purpose: PickerPurpose;
+  photos: ImagePickerAsset[];
+  draft?: ChatDraft;
+};
+
 export const isEmpty = ({ text, photos }: Unsent) =>
   !text.trim() && !photos.length;
 
 /** Reads a saved draft. Null if it's damaged or not the one with this ID. */
 export function parseDraft(saved: string, id: string): ChatDraft | null {
   try {
-    const { draft, held, ...message } = JSON.parse(saved);
-    const unsent = draft === id ? parseUnsent(message) : null;
-    if (!unsent || !Array.isArray(held)) return unsent;
-    return { ...unsent, held: held.map(parseUnsent).filter((one) => !!one) };
+    const { draft, ...message } = JSON.parse(saved);
+    return draft === id ? parseMessage(message) : null;
   } catch {
     return null;
   }
+}
+
+/** Reads the interrupted choices, without any that are damaged. */
+export function parseRecovered(saved: string): Interrupted[] {
+  const list: unknown = JSON.parse(saved);
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((one) => {
+    const purpose = parsePurpose(JSON.stringify(one?.purpose ?? null));
+    const found = parseUnsent({ text: "", photos: one?.photos });
+    if (typeof one?.id !== "string" || !purpose || !found) return [];
+    const draft = (one.draft && parseMessage(one.draft)) || undefined;
+    return { id: one.id, purpose, photos: found.photos, draft };
+  });
+}
+
+function parseMessage(saved: Partial<ChatDraft>): ChatDraft | null {
+  const unsent = parseUnsent(saved);
+  if (!unsent || !Array.isArray(saved.held)) return unsent;
+  return {
+    ...unsent,
+    held: saved.held.map(parseUnsent).filter((one) => !!one),
+  };
 }
 
 function parseUnsent(saved: Partial<Unsent> | null): Unsent | null {

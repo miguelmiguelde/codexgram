@@ -2,10 +2,10 @@
 import { act, createContext, useContext, type ReactNode } from "react";
 // @ts-expect-error The app itself has no use for its types.
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import ChatScreen from "@/app/chat/[id]";
 import { OutboxProvider } from "@/chat/Outbox";
-import type { Photo } from "@/photos/picker";
+import { forgetPicker, type Photo } from "@/photos/picker";
 import { useRecoveredPhoto } from "@/photos/use-recovered-photo";
 import { phone, photo, resetPhone } from "./phone";
 
@@ -267,4 +267,132 @@ test("one that's set aside survives Android closing the app again", async () => 
   expect(await send()).toEqual({ text: "old caption", photos: old });
   await tap("held-restore");
   expect(await send()).toEqual({ text: "oldest", photos: uris(held[0].photos) });
+});
+
+describe.each(["gallery", "camera"] as const)(
+  "two restarts in a row, the second with the %s open",
+  (kind) => {
+    /** Message B, begun before A was recovered. Android closes that one too. */
+    async function interruptB(app: typeof import("@/photos/picker")) {
+      // So that nothing of A is as new as B.
+      await vi.advanceTimersByTimeAsync(1000);
+      const kept = photos("new", 2);
+      const draft = { text: "new caption", photos: kept };
+      const purpose = {
+        kind: "chat",
+        to: "b0b0b0b0b0b0b0b0b0",
+        userId: "u1",
+        draft: "b",
+      } as const;
+      phone.gallery.mockClear();
+      phone.camera.mockClear();
+      if (kind === "gallery") void app.pickPhotos(purpose, 8, draft);
+      else void app.takePhoto(purpose, draft);
+      await vi.waitFor(() => expect(phone[kind]).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(1000);
+      const chosen = photo("new-chosen");
+      // Expo only hands over what came from the gallery.
+      phone.pending = kind === "gallery" ? { assets: [chosen] } : null;
+      return uris([...kept, chosen]);
+    }
+    const restart = async () => {
+      vi.resetModules();
+      return await import("@/photos/picker");
+    };
+    /** Both are there, each with its own caption and photos. */
+    async function expectBoth(old: string[], fresh: string[]) {
+      expect(text()).toBe("new caption");
+      expect(previews()).toBe(3);
+      expect(find("held-summary")!.textContent).toBe("9 photos · “old caption”");
+      expect(await send()).toEqual({ text: "new caption", photos: fresh });
+      await tap("held-restore");
+      expect(await send()).toEqual({ text: "old caption", photos: old });
+      expect(find("held-draft")).toBe(null);
+    }
+
+    test("keeps 9 old photos and 3 new ones as two messages", async () => {
+      const old = await interruptA(9);
+      const fresh = await interruptB(await restart());
+      await start();
+      await turn("active");
+      await pass(2000);
+      await expectBoth(old, fresh);
+      // Taken by the chat, so nothing is offered again.
+      const after = await restart();
+      expect(await after.recoverPhoto("u1")).toBe(null);
+      expect(phone.files.has("file:///cache/chat-recovered.json")).toBe(false);
+    });
+
+    test("also if the first one was found, but no screen had it yet", async () => {
+      const old = await interruptA(9);
+      const second = await restart();
+      const found = await second.recoverPhoto("u1", null, new Set());
+      expect(found?.draft?.text).toBe("old caption");
+      const fresh = await interruptB(second);
+      await start();
+      await turn("active");
+      await pass(2000);
+      await expectBoth(old, fresh);
+    });
+
+    test("also if the chat had only just been given the first one", async () => {
+      const old = await interruptA(9);
+      await start();
+      await turn("active");
+      const isGallery = kind === "gallery";
+      await type("new caption");
+      if (isGallery) await tap("chat-gallery");
+      else {
+        await tap("chat-add");
+        await press("Take photo");
+      }
+      await vi.waitFor(() => expect(phone[kind]).toHaveBeenCalledTimes(1));
+      await pass(2000);
+      expect(find("held-summary")!.textContent).toBe("9 photos · “old caption”");
+      // What's kept for the open choice was written before that.
+      const third = await restart();
+      phone.pending = null;
+      const known = new Set<string>();
+      const newer = await third.recoverPhoto("u1", null, known);
+      expect(newer?.draft).toMatchObject({ text: "new caption", photos: [] });
+      const older = await third.recoverPhoto("u1", null, known);
+      expect(older?.draft?.text).toBe("old caption");
+      expect(uris([...older!.draft!.photos, ...older!.photos])).toEqual(old);
+      expect(await third.recoverPhoto("u1", null, known)).toBe(null);
+      await act(async () => forgetPicker());
+    });
+  },
+);
+
+test("what was set aside is gone for good once it's deleted", async () => {
+  await interruptA(9);
+  await start();
+  await type("new");
+  await turn("active");
+  await pass(2000);
+  await tap("held-delete");
+  await press("Delete");
+  vi.resetModules();
+  const after = await import("@/photos/picker");
+  expect(await after.recoverPhoto("u1")).toBe(null);
+});
+
+test("a restart halfway through the recovery loses nothing, and repeats nothing", async () => {
+  const old = await interruptA(9);
+  vi.resetModules();
+  const second = await import("@/photos/picker");
+  // The app is closed before the first record can be cleared.
+  phone.storing = () => new Promise(() => {});
+  void second.recoverPhoto("u1");
+  await vi.waitFor(() =>
+    expect(phone.files.has("file:///cache/chat-recovered.json")).toBe(true),
+  );
+  phone.storing = undefined;
+  // Android hands over what was chosen only once.
+  phone.pending = null;
+  await start();
+  await turn("active");
+  await pass(2000);
+  expect(find("held-draft")).toBe(null);
+  expect(await send()).toEqual({ text: "old caption", photos: old });
 });

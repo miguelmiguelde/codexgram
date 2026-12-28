@@ -19,7 +19,8 @@ export function EditProfileButton() {
       : undefined;
   function close() {
     setEditing(false);
-    takeRecovered();
+    // What's waiting may be for a chat, which hasn't seen it yet.
+    if (photo) takeRecovered();
   }
   return (
     <>

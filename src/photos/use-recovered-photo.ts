@@ -1,15 +1,17 @@
 import { router } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { currentChoice, type Choice } from "./picker-lock";
 import {
   recoverPhoto,
+  takeRecovered,
   type ChatDraft,
   type Photo,
   type PickerPurpose,
 } from "./picker";
 
 export type Recovered = {
+  id: string;
   purpose: PickerPurpose;
   photos: Photo[];
   /** What the message in a chat already had. */
@@ -21,20 +23,29 @@ export function useRecoveredPhoto(
   userId: string | null | undefined,
   onPost: (photo: Photo) => void,
 ) {
-  const [recovered, setRecovered] = useState<Recovered>();
+  // Those no screen has taken yet. They stay stored until one does.
+  const [waiting, setWaiting] = useState<Recovered[]>([]);
+  const [delivered] = useState(() => new Set<string>());
+  const recoverNext = useRef<() => unknown>(undefined);
   useEffect(() => {
     if (!userId) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function recover(interrupted: Choice) {
-      const found = await recoverPhoto(userId!, interrupted);
-      if (!current || !found) return;
+      const found = await recoverPhoto(userId!, interrupted, delivered);
+      if (!found) return;
+      if (!current) {
+        // Nobody got it, so it can be found again.
+        delivered.delete(found.id);
+        return;
+      }
       const { purpose, photos } = found;
       if (purpose.kind === "post") {
         onPost(photos[0]);
+        takeRecovered(found.id).catch(() => {});
         return;
       }
-      setRecovered(found);
+      setWaiting((now) => [...now, found]);
       if (purpose.kind === "chat")
         router.navigate({
           pathname: "/chat/[id]",
@@ -42,6 +53,7 @@ export function useRecoveredPhoto(
         });
       else router.navigate("/account");
     }
+    recoverNext.current = () => current && recover(null);
     // One that starts while this waits isn't the one to recover.
     function recoverLater() {
       const interrupted = currentChoice();
@@ -66,10 +78,18 @@ export function useRecoveredPhoto(
       clearTimeout(timer);
       subscription.remove();
     };
-  }, [userId, onPost]);
+  }, [userId, onPost, delivered]);
+  const recovered = waiting.at(0);
   return {
     recovered,
     /** Called by the screen that uses the photo, so it's only used once. */
-    takeRecovered: () => setRecovered(undefined),
+    takeRecovered() {
+      if (!recovered) return;
+      setWaiting((now) => now.filter((one) => one !== recovered));
+      // An earlier restart may have left another.
+      takeRecovered(recovered.id)
+        .catch(() => {})
+        .then(() => recoverNext.current?.());
+    },
   };
 }

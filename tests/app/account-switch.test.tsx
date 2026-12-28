@@ -204,6 +204,70 @@ describe.each(["gallery", "camera"] as const)(
       expect(phone.secure.has(markKey)).toBe(false);
     });
 
+    /** The clock is set back a day after Ana's session ended. */
+    function setClockBack() {
+      const now = Date.now.bind(Date);
+      vi.spyOn(Date, "now").mockImplementation(() => now() - 24 * 60 * 60_000);
+    }
+    /** Android closes the app with a photo chosen or taken. */
+    async function interruptBen(app: App) {
+      openForBen(app);
+      await opened();
+      await wait(5);
+      const chosen = photo("ben-new");
+      // Expo only hands over what came from the gallery.
+      phone.pending = kind === "gallery" ? { assets: [chosen] } : null;
+      await close();
+      clearDiskCache.mockResolvedValue(true);
+    }
+    async function expectBenRecovered(app: App) {
+      const found = await app.recoverPhoto("u2");
+      expect(found?.purpose).toEqual(purposeOf("u2"));
+      expect(found?.draft?.text).toBe("ben");
+      expect(found?.draft?.photos.map(({ uri }) => uri)).toEqual([cached("ben")]);
+      expect(found?.photos.map(({ uri }) => uri)).toEqual([cached("ben-new")]);
+      for (const name of ["ben", "ben-new"])
+        expect(phone.files.has(cached(name))).toBe(true);
+    }
+
+    test("and gets it all back although the clock was set back", async () => {
+      const app = await launch();
+      const missed = photo("ana-missed");
+      await openForAna(app);
+      const kept = phone.files.get(missed.uri)!;
+      clearDiskCache.mockReturnValue(new Promise(() => {}));
+      await app.switchTo("u2");
+      // As if the phone had failed to delete this one.
+      phone.files.set(missed.uri, kept);
+      setClockBack();
+      await interruptBen(app);
+      expect(phone.secure.has(markKey)).toBe(true);
+      const again = await launch();
+      await expectBenRecovered(again);
+      await wait();
+      expect([...phone.files.keys()].filter((uri) => uri.includes("ana"))).toEqual(
+        [],
+      );
+      expect(phone.secure.size).toBe(0);
+      expect(phone.files.size).toBe(2);
+    });
+
+    test("also when the version before this one had noted only the time", async () => {
+      login.userId = "u2";
+      const app = await launch();
+      const missed = photo("ana-missed");
+      phone.secure.set(markKey, String(Date.now()));
+      setClockBack();
+      await interruptBen(app);
+      await expectBenRecovered(await launch());
+      // Whose it is can't be told yet, so it goes once Ben has nothing waiting.
+      await close();
+      await launch();
+      await wait();
+      expect(phone.files.has(missed.uri)).toBe(false);
+      expect(phone.secure.size).toBe(0);
+    });
+
     test("and keeps it after an update from a version that noted no time", async () => {
       login.userId = "u2";
       const app = await launch();
