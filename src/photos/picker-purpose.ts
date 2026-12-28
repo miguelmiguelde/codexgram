@@ -22,7 +22,7 @@ export type Interrupted = {
   photos: ImagePickerAsset[];
   draft?: ChatDraft;
   /**
-   * There may be a photo from the camera, but it can't be told whose the ones
+   * There may be a photo of the member's, but it can't be told whose the ones
    * on this phone are. The member is asked for it again.
    */
   retake?: true;
@@ -31,14 +31,59 @@ export type Interrupted = {
 export const isEmpty = ({ text, photos }: Unsent) =>
   !text.trim() && !photos.length;
 
-/** Reads a saved draft. Null if it's damaged or not the one with this ID. */
-export function parseDraft(saved: string, id: string): ChatDraft | null {
+/**
+ * Reads a saved draft. Null if it's damaged or not the one with this ID.
+ * `isUnclear` if photos were left out of it: see `withoutUnclear`.
+ */
+export function parseDraft(saved: string, id: string) {
   try {
-    const { draft, ...message } = JSON.parse(saved);
-    return draft === id ? parseMessage(message) : null;
+    const { draft, isChecked, ...message } = JSON.parse(saved);
+    const found = draft === id ? parseMessage(message) : null;
+    if (!found) return null;
+    const checked = isChecked === true ? found : withoutUnclear(found);
+    return { draft: checked, isUnclear: checked !== found };
   } catch {
     return null;
   }
+}
+
+/**
+ * What the gallery and camera hand over says what type it is. Earlier versions
+ * also looked for the camera's photo themselves, and could take one that another
+ * member had left. Those have no type.
+ */
+const isHandedOver = ({ type }: ImagePickerAsset) => typeof type === "string";
+
+/**
+ * A message that an earlier version saved, without the photos that may not be
+ * the member's. The same one if it has none of those. This version only saves
+ * photos it's sure of, and marks its files with `isChecked`.
+ */
+function withoutUnclear(draft: ChatDraft): ChatDraft {
+  const all = [draft, ...(draft.held ?? [])].flatMap(({ photos }) => photos);
+  if (all.every(isHandedOver)) return draft;
+  const check = <T extends Unsent>(one: T): T => ({
+    ...one,
+    photos: one.photos.filter(isHandedOver),
+  });
+  return {
+    ...check(draft),
+    ...(draft.held && { held: draft.held.map(check) }),
+  };
+}
+
+/** The same for a recovered choice. The member is asked for what's left out. */
+export function checkRecovered(one: Interrupted): Interrupted {
+  const photos = one.photos.filter(isHandedOver);
+  const draft = one.draft && withoutUnclear(one.draft);
+  if (photos.length === one.photos.length && draft === one.draft) return one;
+  return {
+    ...one,
+    photos,
+    draft,
+    // Only a chat has a place to ask.
+    ...(one.purpose.kind === "chat" && { retake: true }),
+  };
 }
 
 /** Reads the interrupted choices, without any that are damaged. */

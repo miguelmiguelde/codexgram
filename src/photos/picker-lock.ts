@@ -17,6 +17,14 @@ export const currentChoice = () => current;
 export const recordOwner = () => owner;
 export const setRecordOwner = (choice: Choice) => void (owner = choice);
 
+/**
+ * Whether the last recovery has to be tried again, because what's kept couldn't
+ * be read or stored just then.
+ */
+let isPutOff = false;
+export const isRecoveryPutOff = () => isPutOff;
+export const setRecoveryPutOff = (value: boolean) => void (isPutOff = value);
+
 /** Null while another one is under way. */
 export function startChoice(): Choice {
   if (current) return null;

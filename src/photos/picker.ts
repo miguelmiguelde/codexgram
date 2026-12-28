@@ -10,6 +10,7 @@ import {
   inTurn,
   recordOwner,
   setRecordOwner,
+  setRecoveryPutOff,
   startChoice,
   type Choice,
 } from "./picker-lock";
@@ -66,7 +67,10 @@ const beforeCameraFile = () => new File(Paths.cache, "camera-before.json");
  * stays here until nothing of it is stored any more. See `dropTaken`.
  */
 const taken = new Set<string>();
-/** Whether `taken` has those that couldn't be deleted before a restart. */
+/**
+ * Whether `taken` has those that couldn't be deleted before a restart. Nothing
+ * is recovered before that: it might be something that's finished with.
+ */
 let isTakenRead = false;
 
 /** Picks up what an earlier run of the app couldn't finish. */
@@ -149,7 +153,8 @@ async function dropTaken(evenNow = false) {
     await saveTaken([...ids]);
     throw error;
   }
-  await clearTaken().catch(() => {});
+  // Those that couldn't be read yet are still needed.
+  if (isTakenRead) await clearTaken().catch(() => {});
   for (const id of ids) taken.delete(id);
 }
 
@@ -172,7 +177,9 @@ async function keepDraft(draft: string, message: ChatDraft) {
   if (Platform.OS !== "android") return;
   const { text, photos, held } = message;
   try {
-    await draftFile().write(JSON.stringify({ draft, text, photos, held }));
+    await draftFile().write(
+      JSON.stringify({ draft, isChecked: true, text, photos, held }),
+    );
   } catch (error) {
     if (hasMessage(message)) throw error;
     console.warn("Couldn't keep the draft", error);
@@ -210,14 +217,14 @@ const withDraftFiles = (draft: ChatDraft): ChatDraft => ({
   }),
 });
 
-/** What the chat had before the choice. */
+/**
+ * What the chat had before the choice. Null if nothing usable was kept. Throws
+ * if there's something that can't be read right now, which isn't the same.
+ */
 async function savedDraft(id: string) {
-  try {
-    const draft = parseDraft(await draftFile().text(), id);
-    return draft && withDraftFiles(draft);
-  } catch {
-    return null;
-  }
+  const file = draftFile();
+  const found = file.exists ? parseDraft(await file.text(), id) : null;
+  return found && { ...found, draft: withDraftFiles(found.draft) };
 }
 
 /**
@@ -361,12 +368,21 @@ export async function recoverPhoto(
 ): Promise<Interrupted | null> {
   if (Platform.OS !== "android") return null;
   return await inTurn(async () => {
+    setRecoveryPutOff(false);
+    const putOff = (error: unknown) => {
+      setRecoveryPutOff(true);
+      warnUnsaved(error);
+    };
     await dropTaken().catch(warnUnsaved);
     if (!recordOwner() || recordOwner() === interrupted) {
-      await setAside(userId).catch(warnUnsaved);
+      await setAside(userId).catch(putOff);
       // If that failed, whoever is next has to try it again.
       setRecordOwner(null);
       endChoice(interrupted);
+    }
+    if (!isTakenRead) {
+      putOff(new Error(unreadTaken));
+      return null;
     }
     // Only what's still there, and still this member's.
     let left: Interrupted[] = [];
@@ -379,7 +395,7 @@ export async function recoverPhoto(
         return left.length < all.length ? left : all;
       });
     } catch (error) {
-      warnUnsaved(error);
+      putOff(error);
     }
     const found = left.findLast(
       ({ id }) => !delivered?.has(id) && !taken.has(id),
@@ -393,6 +409,8 @@ export async function recoverPhoto(
     return found;
   });
 }
+
+const unreadTaken = "Can't tell yet what was recovered before";
 
 const warnUnsaved = (error: unknown) =>
   console.warn("Couldn't store the interrupted choices", error);
@@ -418,6 +436,7 @@ async function setAside(userId: string) {
   if (Platform.OS !== "android") return;
   const saved = await SecureStore.getItemAsync(key);
   if (!saved) return;
+  if (!isTakenRead) throw new Error(unreadTaken);
   const id = choiceId(saved);
   const purpose = parsePurpose(saved, userId);
   // Otherwise it's someone else's, or finished with.
@@ -463,13 +482,12 @@ const newId = () => `${Date.now()} ${Math.random()}`;
 /** What Android handed over for a choice, which it does only once. */
 let handedOver: { id: string; photos: Photo[] } | undefined;
 
-/** Reads what's kept for an interrupted choice, and what was chosen. */
+/**
+ * Reads what's kept for an interrupted choice, and what was chosen. Throws if
+ * some of it can't be read right now, rather than returning only the rest.
+ */
 async function collect(saved: string, id: string, purpose: PickerPurpose) {
-  const draft =
-    (purpose.kind === "chat" &&
-      purpose.draft &&
-      (await savedDraft(purpose.draft))) ||
-    undefined;
+  // First, because Android forgets it when the app closes.
   let chosen =
     chosenPhotos(saved) ?? (handedOver?.id === id ? handedOver.photos : null);
   let noted: Promise<void> | undefined;
@@ -485,17 +503,25 @@ async function collect(saved: string, id: string, purpose: PickerPurpose) {
         JSON.stringify({ ...JSON.parse(saved), chosen }),
       ).catch(() => {});
   }
-  const shot =
-    chosen.length || !cameraOpenedAt(saved)
-      ? null
-      : await findCameraPhoto(id, draft);
+  let kept: Awaited<ReturnType<typeof savedDraft>> = null;
+  let shot: Awaited<ReturnType<typeof findCameraPhoto>> | undefined;
+  try {
+    if (purpose.kind === "chat" && purpose.draft)
+      kept = await savedDraft(purpose.draft);
+    if (!chosen.length && cameraOpenedAt(saved))
+      shot = await findCameraPhoto(id, kept?.draft);
+  } catch (error) {
+    await noted;
+    throw error;
+  }
+  const isUnclear = shot?.isUnclear || kept?.isUnclear;
   const found: Interrupted = {
     id,
     purpose,
     photos: shot?.photo ? [shot.photo] : chosen.slice(0, maxPhotos),
-    draft,
+    draft: kept?.draft,
     // Only a chat has the camera, and a place to ask.
-    ...(shot?.isUnclear && purpose.kind === "chat" && { retake: true as const }),
+    ...(isUnclear && purpose.kind === "chat" && { retake: true as const }),
   };
   return { found: hasContent(found) ? found : null, noted };
 }
@@ -511,28 +537,28 @@ async function findCameraPhoto(
   id: string,
   draft?: ChatDraft,
 ): Promise<{ photo?: Photo; isUnclear?: boolean }> {
+  const files = pickedFiles().map((file) => ({
+    uri: file.uri,
+    size: file.size,
+    modifiedAt: file.lastModified ?? 0,
+  }));
+  const before = await earlierPhotos(id);
+  if (!before) {
+    const known = new Set(
+      [draft, ...(draft?.held ?? [])].flatMap((one) =>
+        (one?.photos ?? []).map(({ uri }) => uri),
+      ),
+    );
+    return {
+      isUnclear: files.some(({ uri, size }) => size > 0 && !known.has(uri)),
+    };
+  }
+  const uri = newestSince(
+    files.filter((file) => !before.has(file.uri)),
+    0,
+  )?.uri;
+  if (!uri) return {};
   try {
-    const files = pickedFiles().map((file) => ({
-      uri: file.uri,
-      size: file.size,
-      modifiedAt: file.lastModified ?? 0,
-    }));
-    const before = await earlierPhotos(id);
-    if (!before) {
-      const known = new Set(
-        [draft, ...(draft?.held ?? [])].flatMap((one) =>
-          (one?.photos ?? []).map(({ uri }) => uri),
-        ),
-      );
-      return {
-        isUnclear: files.some(({ uri, size }) => size > 0 && !known.has(uri)),
-      };
-    }
-    const uri = newestSince(
-      files.filter((file) => !before.has(file.uri)),
-      0,
-    )?.uri;
-    if (!uri) return {};
     const { width, height } = await Image.loadAsync(uri);
     return { photo: { uri, width, height } };
   } catch {
@@ -540,10 +566,16 @@ async function findCameraPhoto(
   }
 }
 
-/** Null if they weren't listed for this very choice. */
+/**
+ * Null if they weren't listed for this very choice. Throws if there's a list
+ * that can't be read right now.
+ */
 async function earlierPhotos(id: string) {
+  const file = beforeCameraFile();
+  if (!file.exists) return null;
+  const text = await file.text();
   try {
-    const { choice, uris } = JSON.parse(await beforeCameraFile().text());
+    const { choice, uris } = JSON.parse(text);
     return choice === id && Array.isArray(uris) ? new Set<unknown>(uris) : null;
   } catch {
     return null;

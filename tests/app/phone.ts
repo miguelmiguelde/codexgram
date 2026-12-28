@@ -40,7 +40,8 @@ export function resetPhone() {
 export function photo(name: string) {
   const uri = `file:///cache/ImagePicker/${name}.jpg`;
   phone.files.set(uri, { text: name, modifiedAt: Date.now() });
-  return { uri, width: 3, height: 2 } as Photo;
+  // As Expo's always have, unlike one that the app found by itself.
+  return { uri, width: 3, height: 2, type: "image" } as Photo;
 }
 
 export const secureStore = {

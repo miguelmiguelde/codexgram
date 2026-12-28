@@ -203,6 +203,18 @@ test("an editor the member opened isn't left either", async () => {
   expect(navigate.mock.calls).toEqual([[toChat("bob")]]);
 });
 
+test("one that couldn't be read is tried again while the app stays open", async () => {
+  await interrupted(chat("bob"));
+  phone.fails = (what, name) => what === "read" && name === "chat-draft.json";
+  await start();
+  await pass(12_000);
+  expect(navigate).not.toHaveBeenCalled();
+  phone.fails = undefined;
+  await pass(60_000);
+  expect(navigate.mock.calls).toEqual([[toChat("bob")]]);
+  expect(inChat).toEqual(["bob"]);
+});
+
 test("a second chat waits until the first has its message", async () => {
   hasChat = false;
   await interrupted(chat("bob"), chat("cat"));

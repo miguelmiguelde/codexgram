@@ -1,6 +1,10 @@
 import { File, Paths } from "expo-file-system";
 import * as SecureStore from "expo-secure-store";
-import { parseRecovered, type Interrupted } from "./picker-purpose";
+import {
+  checkRecovered,
+  parseRecovered,
+  type Interrupted,
+} from "./picker-purpose";
 
 /**
  * Interrupted choices that no screen has taken yet, oldest first. They're in a
@@ -34,7 +38,13 @@ async function current(): Promise<Stored | null> {
         ? [0, saved]
         : [saved.number, saved.list];
       if (typeof number === "number" && Array.isArray(list))
-        found.push({ file, number, list: parseRecovered(list) });
+        found.push({
+          file,
+          number,
+          list: saved.isChecked
+            ? parseRecovered(list)
+            : parseRecovered(list).map(checkRecovered),
+        });
     } catch {
       // Cut short while it was being written, so the other one counts.
     }
@@ -61,7 +71,11 @@ export async function updateRecovered(
   try {
     if (last || list.length)
       await next.write(
-        JSON.stringify({ number: (last?.number ?? 0) + 1, list }),
+        JSON.stringify({
+          number: (last?.number ?? 0) + 1,
+          isChecked: true,
+          list,
+        }),
       );
   } catch (error) {
     if (list.length) throw error;
@@ -100,11 +114,20 @@ export function without<T>(list: T[], isGone: (one: T) => boolean) {
 const takenKey = "photo-picker-taken";
 const takenFile = () => new File(Paths.cache, "chat-taken.json");
 
+/** Adds to those noted. A place that can't be read is left as it is. */
 export async function saveTaken(ids: string[]) {
-  const text = JSON.stringify(ids);
+  const add = (saved: string | null) =>
+    JSON.stringify([...new Set([...parseIds(saved), ...ids])]);
   const results = await Promise.allSettled([
-    SecureStore.setItemAsync(takenKey, text),
-    (async () => takenFile().write(text))(),
+    (async () =>
+      SecureStore.setItemAsync(
+        takenKey,
+        add(await SecureStore.getItemAsync(takenKey)),
+      ))(),
+    (async () => {
+      const file = takenFile();
+      await file.write(add(file.exists ? await file.text() : null));
+    })(),
   ]);
   if (results.every(({ status }) => status === "rejected"))
     throw new Error("Couldn't note what was recovered");

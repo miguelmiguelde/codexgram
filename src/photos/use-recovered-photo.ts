@@ -1,7 +1,7 @@
 import { router } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
-import { currentChoice, type Choice } from "./picker-lock";
+import { currentChoice, isRecoveryPutOff, type Choice } from "./picker-lock";
 import { recoverPhoto, takeRecovered, type Photo } from "./picker";
 import type { Interrupted } from "./picker-purpose";
 
@@ -40,6 +40,8 @@ export function useRecoveredPhoto(
     if (!userId) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let pause = 2500;
     async function search(interrupted: Choice) {
       if (!current) return;
       if (busy.current || holds.current) {
@@ -56,6 +58,15 @@ export function useRecoveredPhoto(
           // Nobody got it, so it can be found again.
           delivered.delete(found.id);
           postponed.current ??= { interrupted: null };
+        } else if (
+          current &&
+          isRecoveryPutOff() &&
+          AppState.currentState === "active"
+        ) {
+          // 5 seconds, 10, 20, up to a minute, while the app is in front.
+          pause = Math.min(pause * 2, 60_000);
+          clearTimeout(retry);
+          retry = setTimeout(() => search(null), pause);
         }
         resume();
         return;
@@ -89,11 +100,13 @@ export function useRecoveredPhoto(
     // finished by the time this runs, and leaves nothing to recover.
     const subscription = AppState.addEventListener("change", (state) => {
       clearTimeout(timer);
+      clearTimeout(retry);
       if (state === "active") recoverLater();
     });
     return () => {
       current = false;
       clearTimeout(timer);
+      clearTimeout(retry);
       subscription.remove();
     };
   }, [userId, onPost, delivered, resume]);

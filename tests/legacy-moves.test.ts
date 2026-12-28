@@ -7,6 +7,7 @@ import { backend } from "./backend";
  * Work that began with the backend from before `openMoves`, and is finished by
  * the current one. The old one here is its real code, not an imitation.
  */
+const realTimeout = setTimeout;
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
   vi.useRealTimers();
@@ -300,6 +301,99 @@ describe("only the first address's deletion is left, still failing", () => {
     await s.hours(72);
     s.land(s.id);
     await s.hours(25);
+    await expectClean(s);
+  });
+
+  /** Holds back what Cloudinary says about one address until it may answer. */
+  function holdBack(s: Setup, file: string, until: () => Promise<boolean>) {
+    s.rules.push((method, asked) =>
+      method === "destroy" && asked === file
+        ? (async () => {
+            // For real, so that the other one's request can be signed.
+            for (let i = 0; !(await until()); i++) {
+              if (i > 500) throw new Error(`${file} waited for nothing`);
+              await new Promise((yes) => realTimeout(yes, 1));
+            }
+            const isThere = s.files.delete(file);
+            return Response.json({ result: isThere ? "ok" : "not found" });
+          })()
+        : undefined,
+    );
+  }
+  const rowOf = async (s: Setup, file: string) =>
+    (await s.rows("mediaDeletions")).find(
+      (row) => "publicId" in row && row.publicId === file,
+    ) as { attempts: number } | undefined;
+
+  /** Both addresses are due in the same sweep, after the file reached one. */
+  test.each(["with the file", "without it"])(
+    "25 hours are enough if the address %s is settled first",
+    async (first) => {
+      const s = await forgotten();
+      s.upgrade();
+      s.recover();
+      await s.settle();
+      await s.hours(72);
+      s.land(s.id);
+      const [chat, moved] = [chatFile(s.id), movedFile(s.id)];
+      if (first === "with the file")
+        holdBack(s, moved, async () => !(await rowOf(s, chat)));
+      else {
+        const { attempts } = (await rowOf(s, moved))!;
+        holdBack(
+          s,
+          chat,
+          async () => (await rowOf(s, moved))?.attempts !== attempts,
+        );
+      }
+      s.calls.length = 0;
+      await s.hours(25);
+      await expectClean(s);
+      const asked = s.calls.map(({ id }) => id);
+      if (first === "with the file") expect(asked.sort()).toEqual([chat, moved]);
+      // Asked again once the move was over, before its row went.
+      else {
+        expect(asked).toHaveLength(3);
+        expect(asked.at(-1)).toBe(moved);
+      }
+    },
+  );
+
+  test("the empty address is kept while Cloudinary doesn't answer for it", async () => {
+    const s = await forgotten();
+    s.upgrade();
+    s.recover();
+    await s.settle();
+    await s.hours(72);
+    const [chat, moved] = [chatFile(s.id), movedFile(s.id)];
+    const { attempts } = (await rowOf(s, moved))!;
+    s.land(s.id);
+    holdBack(
+      s,
+      chat,
+      async () => (await rowOf(s, moved))?.attempts !== attempts,
+    );
+    let isDown = false;
+    s.rules.unshift((method, file) => {
+      if (method !== "destroy" || file !== moved) return undefined;
+      const answer = isDown ? new Response("", { status: 503 }) : undefined;
+      isDown = true;
+      return answer;
+    });
+    // Until the sweep that finds the photo.
+    for (let i = 0; i < 25 && (await rowOf(s, chat)); i++) {
+      await s.pass(60 * MINUTE);
+      await s.t.mutation(internal.media.sweepDeletions);
+      for (let j = 0; j < 5; j++) await s.pass(1);
+    }
+    expect([...s.files]).toEqual([]);
+    expect(await s.rows("openMoves")).toEqual([]);
+    expect(await s.rows("mediaDeletions")).toMatchObject([
+      { publicId: moved, lastError: "Cloudinary 503" },
+    ]);
+    expect(await s.rows("trackedMoves")).toHaveLength(1);
+    s.rules.length = 0;
+    await s.settle();
     await expectClean(s);
   });
 

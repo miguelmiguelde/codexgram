@@ -638,11 +638,13 @@ export const settleDeletion = internalMutation({
           // It may still arrive. However late, the sweep keeps looking.
           await ctx.db.patch("mediaDeletions", id, {
             attempts: row.attempts + 1,
+            lastError: undefined,
             overdueAt: Date.now() + delay,
           });
           return null;
         }
         await closeMoves(ctx, mediaId);
+        await lookAgain(ctx, mediaId, row.publicId);
       }
       await ctx.db.delete("mediaDeletions", id);
       if (mediaId) {
@@ -664,6 +666,32 @@ export const settleDeletion = internalMutation({
     return null;
   },
 });
+
+/**
+ * Once a photo turned up at one address, nothing can arrive at the other. If
+ * that one was looked at first, its row would wait up to a day to find out, so
+ * it's looked at again now. It still only goes when Cloudinary has nothing there
+ * either. One that has an error or is due soon has, or gets, a run of its own.
+ */
+async function lookAgain(
+  ctx: MutationCtx,
+  mediaId: Id<"media">,
+  settled: string,
+) {
+  for (const place of destinationsOf(mediaId)) {
+    if (place === settled) continue;
+    const waiting = await findDeletion(ctx, place);
+    const soon = Date.now() + grace;
+    if (!waiting || waiting.lastError || waiting.overdueAt <= soon) continue;
+    // Not by the sweep as well.
+    await ctx.db.patch("mediaDeletions", waiting._id, {
+      overdueAt: soon,
+    });
+    await ctx.scheduler.runAfter(0, internal.media.runDeletion, {
+      id: waiting._id,
+    });
+  }
+}
 
 /**
  * Restarts deletions whose scheduled run was lost, and looks again for files
