@@ -55,7 +55,7 @@ export default function ChatPhotoViewer() {
   );
   const atStart = older.status === "Exhausted";
   const atEnd = !message || newer.status === "Exhausted";
-  const photos = photoTimeline(
+  const { photos, apart } = photoTimeline(
     { older: older.results, newer: newer.results, atStart, atEnd },
     items.filter((item) => item.to === chat),
     client,
@@ -85,7 +85,9 @@ export default function ChatPhotoViewer() {
   const next = photos.at(photos.length - after);
   // One that isn't there at all is no reason to go through the whole chat.
   const found = !!item || !!place;
-  useLoadUntil(older, found && before < ahead, pageSize);
+  // Loading back from the newest is also what leads to the photos after one
+  // that's apart, however many of its own message come before it.
+  useLoadUntil(older, found && (apart || before < ahead), pageSize);
   useLoadUntil(newer, found && after < ahead, pageSize);
 
   // The outbox only remembers the latest photos, and the open one.

@@ -76,7 +76,19 @@ export default defineSchema({
     movedAt: v.optional(v.number()),
   }).index("by_media", ["mediaId"]),
 
-  /** Files Cloudinary still has to delete. A row goes once it confirms. */
+  /**
+   * Moves asked of Cloudinary whose outcome isn't known, one row for each. It
+   * outlives the photo: until it's settled, the file can still turn up at its
+   * new address, and a deletion that finds nothing there isn't finished.
+   */
+  openMoves: defineTable({ mediaId: v.id("media") }).index("by_media", [
+    "mediaId",
+  ]),
+
+  /**
+   * Files Cloudinary still has to delete. A row goes once it confirms, or finds
+   * nothing while no move is open.
+   */
   mediaDeletions: defineTable({
     publicId: v.string(),
     attempts: v.number(),

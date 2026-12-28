@@ -37,7 +37,7 @@ async function setup() {
       (await who.as.fetch(`/chat-photos/${path}`)).status,
     abandon: (who: typeof ana, mediaIds: Id<"media">[]) =>
       who.as.mutation(api.media.abandon, { mediaIds }),
-    rows: (table: "messages" | "media" | "messagePhotos" | "mediaDeletions" | "uploads") =>
+    rows: (table: "messages" | "media" | "messagePhotos" | "mediaDeletions" | "uploads" | "openMoves") =>
       t.run((ctx) => ctx.db.query(table).collect()),
     settle: () => t.finishAllScheduledFunctions(vi.runAllTimers),
     ...cloudinary,
@@ -302,6 +302,98 @@ describe("abandoned uploads", () => {
       await s.check;
       await s.settle();
       expect([...s.files]).toEqual([]);
+    });
+
+    /** Hours go by, with the sweep that runs in each. */
+    const hours = async (s: Awaited<ReturnType<typeof setup>>, count: number) => {
+      for (let i = 0; i < count; i++) {
+        await vi.advanceTimersByTimeAsync(60 * 60_000);
+        await s.t.mutation(internal.media.sweepDeletions);
+        await s.settle();
+      }
+    };
+
+    test("a move that finishes days later, with nobody told, is still cleaned up", async () => {
+      const s = await cancelled();
+      await s.abandon(s.ana, [s.id]);
+      await s.settle();
+      // The last scheduled look found nothing, and that isn't the end of it.
+      expect(await s.rows("mediaDeletions")).toMatchObject([
+        { publicId: chatFile(s.id) },
+      ]);
+      await hours(s, 72);
+      expect(await s.rows("mediaDeletions")).toHaveLength(1);
+      s.land();
+      await hours(s, 25);
+      expect([...s.files]).toEqual([]);
+      expect(await s.rows("mediaDeletions")).toEqual([]);
+      expect(await s.rows("openMoves")).toEqual([]);
+    });
+
+    test("looking again gets rarer, up to once a day", async () => {
+      const s = await cancelled();
+      await s.abandon(s.ana, [s.id]);
+      await s.settle();
+      await hours(s, 24 * 5);
+      s.calls.length = 0;
+      await hours(s, 24 * 4);
+      expect(s.calls.length).toBeGreaterThanOrEqual(3);
+      expect(s.calls.length).toBeLessThanOrEqual(5);
+    });
+
+    test("a move Cloudinary refused leaves nothing to look for", async () => {
+      const s = await setup();
+      const id = await s.ana.authorize("message", s.ben.id);
+      s.files.clear();
+      await expect(s.ana.verify(id)).rejects.toThrow("didn’t finish uploading");
+      expect(await s.rows("openMoves")).toEqual([]);
+      await s.abandon(s.ana, [id]);
+      await s.settle();
+      expect(await s.rows("mediaDeletions")).toEqual([]);
+    });
+
+    test("a later refusal doesn't settle an earlier move that's still open", async () => {
+      const s = await cancelled();
+      s.loseAnswer();
+      await s.check;
+      s.rules.length = 0;
+      const kept = [...s.files];
+      s.files.clear();
+      await s.pass(5000);
+      await expect(s.ana.verify(s.id)).rejects.toThrow("didn’t finish");
+      for (const file of kept) s.files.add(file);
+      expect(await s.rows("openMoves")).toHaveLength(1);
+      await s.abandon(s.ana, [s.id]);
+      await s.settle();
+      s.land();
+      await hours(s, 3);
+      expect([...s.files]).toEqual([]);
+    });
+
+    test("a photo that was checked again and sent is never deleted", async () => {
+      const s = await cancelled();
+      s.loseAnswer();
+      await s.check;
+      s.land();
+      s.rules.length = 0;
+      await s.pass(5000);
+      await s.ana.verify(s.id);
+      expect(await s.rows("openMoves")).toEqual([]);
+      const message = await s.send([s.id]);
+      // Even if a deletion for it were left over.
+      for (const publicId of [`codexgram/${s.id}`, chatFile(s.id)])
+        await s.t.run((ctx) =>
+          ctx.db.insert("mediaDeletions", {
+            publicId,
+            attempts: 0,
+            overdueAt: 0,
+          }),
+        );
+      s.calls.length = 0;
+      await hours(s, 2);
+      expect(s.calls).toEqual([]);
+      expect(await s.rows("mediaDeletions")).toEqual([]);
+      expect(await s.open(s.ben, `${message}/full/0`)).toBe(200);
     });
 
     test("a deletion that looked too early doesn't settle the next one", async () => {

@@ -92,6 +92,7 @@ function Chat({ id }: { id: string | null }) {
   // The last choice this screen started. It gets the result itself, and still
   // has what the message had before.
   const [asked, setAsked] = useState<string>();
+  const choosing = useRef(false);
   // Android may have closed the app while the member was choosing photos.
   const rescued =
     recovered?.purpose.kind === "chat" && recovered.purpose.to === id
@@ -192,7 +193,8 @@ function Chat({ id }: { id: string | null }) {
       draft: ChatDraft,
     ) => Promise<Photo[]>,
   ) {
-    if (!person || !userId) return;
+    // A second tap before the gallery covers the button isn't another choice.
+    if (!person || !userId || choosing.current) return;
     const left = maxPhotos - photos.length;
     if (left <= 0) {
       Alert.alert(
@@ -203,12 +205,17 @@ function Chat({ id }: { id: string | null }) {
     }
     const id = randomUUID();
     setAsked(id);
-    const picked = await choose(
-      { kind: "chat", to: person.id, userId, draft: id },
-      left,
-      { text: draft, photos },
-    );
-    if (picked.length) changePhotos((now) => [...now, ...picked]);
+    choosing.current = true;
+    try {
+      const picked = await choose(
+        { kind: "chat", to: person.id, userId, draft: id },
+        left,
+        { text: draft, photos },
+      );
+      if (picked.length) changePhotos((now) => [...now, ...picked]);
+    } finally {
+      choosing.current = false;
+    }
   }
   const fromGallery = () => attach(pickPhotos);
   const fromCamera = () =>

@@ -31,7 +31,15 @@ const square: ImagePicker.ImagePickerOptions = {
 // private cache, and only there while the gallery or camera is open.
 const draftFile = () => new File(Paths.cache, "chat-draft.json");
 
+/** The choice under way. Only that one may clear what's kept for it. */
+let choosing: symbol | undefined;
+
 export async function forgetPicker() {
+  choosing = undefined;
+  await clearSaved();
+}
+
+async function clearSaved() {
   try {
     const file = draftFile();
     if (file.exists) file.delete();
@@ -68,6 +76,7 @@ async function savedDraft(id: string) {
 /**
  * Android can close the app to free memory while the gallery or camera is open.
  * Noting what the photo is for lets the next launch put it in the right place.
+ * Only one can be open: another tap in the meantime chooses nothing.
  */
 async function open(
   purpose: PickerPurpose,
@@ -75,6 +84,9 @@ async function open(
   cameraAt?: number,
   draft?: ChatDraft,
 ) {
+  if (choosing) return [];
+  const mine = Symbol();
+  choosing = mine;
   if (purpose.kind === "chat" && purpose.draft && draft)
     await keepDraft(purpose.draft, draft);
   await SecureStore.setItemAsync(
@@ -84,7 +96,9 @@ async function open(
   try {
     return (await launch()).assets ?? [];
   } finally {
-    await forgetPicker().catch(() => {});
+    if (choosing === mine) await clearSaved().catch(() => {});
+    // Not before, or it could clear what the next choice keeps.
+    if (choosing === mine) choosing = undefined;
   }
 }
 

@@ -492,6 +492,22 @@ describe("a message recovered after Android closed the app", () => {
     expect(previews()).toBe(10);
   });
 
+  test("a second tap changes nothing about the choice under way", async () => {
+    let finish!: (photos: Photo[]) => void;
+    pick.mockReturnValueOnce(new Promise((yes) => (finish = yes)));
+    await tap("chat-gallery");
+    await tap("chat-gallery");
+    expect(pick).toHaveBeenCalledTimes(1);
+    const [{ draft: id }] = pick.mock.lastCall!;
+    // Still recognized as this screen's own.
+    await recover([file("c")], { text: "", photos: [] }, id);
+    expect(previews()).toBe(0);
+    await act(async () => finish([file("c")]));
+    expect(previews()).toBe(1);
+    await tap("chat-gallery");
+    expect(pick).toHaveBeenCalledTimes(2);
+  });
+
   test("a choice this screen is still waiting for isn't added twice", async () => {
     let finish!: (photos: Photo[]) => void;
     pick.mockReturnValueOnce(new Promise((yes) => (finish = yes)));

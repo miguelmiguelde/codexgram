@@ -553,6 +553,41 @@ test("an old photo that wasn't sent waits for the ones after it to load", async 
   expect(open()).toBe(at(2));
 });
 
+test.each([0, 3, 4])(
+  "an old unsent batch leads on to newer photos, opened at photo %i of 5",
+  async (position) => {
+    vi.spyOn(Date, "now").mockReturnValue(3);
+    queue = outbox(() => Promise.reject(new Error("offline")));
+    const names = ["a", "b", "c", "d", "e"].map((name) => `file:///${name}.jpg`);
+    await queue.send(bob, "", names.map(photo));
+    vi.mocked(Date.now).mockRestore();
+    rows = [
+      ...[1, 2].map((n) => message(n)),
+      ...Array.from({ length: 40 }, (_, i) => message(i + 4)),
+    ];
+    slow.set("older", "more");
+    await show({ client: "c1", position: String(position) });
+    expect(open()).toBe(names[position]);
+    // Within the batch, nothing has to load first.
+    for (const name of names.slice(position + 1)) {
+      await tap("next-photo");
+      expect(open()).toBe(name);
+    }
+    expect(find("next-photo")).toBe(null);
+    slow.clear();
+    await change(rows);
+    await vi.waitFor(() => expect(find("next-photo")).not.toBe(null));
+    for (const n of [4, 5, 6]) {
+      await tap("next-photo");
+      expect(open()).toBe(at(n));
+    }
+    for (const place of [at(5), at(4), ...names.toReversed(), at(2), at(1)]) {
+      await tap("previous-photo");
+      expect(open()).toBe(place);
+    }
+  },
+);
+
 describe("a photo opened full screen while it's being sent", () => {
   let settle: { deliver: () => void; fail: () => void };
   let sent: Promise<void>;

@@ -46,16 +46,23 @@ export function photoTimeline(
   outgoing: readonly Outgoing[],
   /** The message that was opened, which is always included. */
   opened?: string,
-): TimelinePhoto[] {
+): {
+  photos: TimelinePhoto[];
+  /**
+   * Whether the opened message was sent before anything that's loaded. What
+   * comes after its photos is only known once older ones have loaded.
+   */
+  apart: boolean;
+} {
   const delivered = [...older].reverse().concat(newer);
   const arrived = new Set(delivered.map(({ clientId }) => clientId));
   const first = delivered.at(0)?.createdAt ?? Infinity;
   const last = delivered.at(-1)?.createdAt ?? -Infinity;
   const own = outgoing.find(({ clientId }) => clientId === opened);
-  // It was sent before anything that's loaded, so there may be more in between.
-  // Until that's there, only its own photos are certain to be next to it.
+  // There may be more in between, so until that's there, only its own photos are
+  // certain to be next to it.
   const apart =
-    own && !arrived.has(own.clientId) && !atStart && own.createdAt < first;
+    !!own && !arrived.has(own.clientId) && !atStart && own.createdAt < first;
   const pending = outgoing.filter(
     ({ clientId, createdAt }) =>
       !arrived.has(clientId) &&
@@ -97,9 +104,10 @@ export function photoTimeline(
       })),
     })),
   ];
-  return groups
+  const photos = groups
     .sort((a, b) => a.createdAt - b.createdAt)
     .flatMap(({ photos }) => photos);
+  return { photos, apart };
 }
 
 /**

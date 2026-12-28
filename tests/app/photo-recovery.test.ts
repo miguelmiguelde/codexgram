@@ -171,6 +171,38 @@ describe("a message Android interrupted by closing the app", () => {
     expect(secure.size).toBe(0);
   });
 
+  test("survives a second tap while the gallery is open", async () => {
+    const before = [photo("a")];
+    await interrupt(() => pickPhotos(purpose, 9, { text: "trip", photos: before }));
+    // What Expo answers when one is open already.
+    for (const launch of [gallery, camera])
+      launch.mockResolvedValue({ canceled: true, assets: null });
+    const again: PickerPurpose = { ...purpose, draft: "d2" };
+    expect(await pickPhotos(again, 9, { text: "", photos: [] })).toEqual([]);
+    expect(await takePhoto(again, { text: "", photos: [] })).toBe(undefined);
+    expect(gallery.mock.calls.length + camera.mock.calls.length).toBe(1);
+    pending = { assets: [photo("c")] };
+    const found = await recoverPhoto("u1");
+    expect(found?.purpose).toEqual(purpose);
+    expect(found?.draft?.text).toBe("trip");
+    expect(uris(found?.draft?.photos)).toEqual(uris(before));
+    expect(uris(found?.photos)).toEqual(uris(pending.assets));
+  });
+
+  test("one that ends late doesn't clear what the next one keeps", async () => {
+    let end!: (result: object) => void;
+    gallery.mockReturnValueOnce(new Promise((yes) => (end = yes)));
+    const first = pickPhotos(purpose, 9, { text: "old", photos: [] });
+    await vi.waitFor(() => expect(gallery).toHaveBeenCalledTimes(1));
+    await recoverPhoto("u1");
+    const next: PickerPurpose = { ...purpose, draft: "d2" };
+    void pickPhotos(next, 9, { text: "new", photos: [] });
+    await vi.waitFor(() => expect(gallery).toHaveBeenCalledTimes(2));
+    end({ assets: [] });
+    await first;
+    expect((await recoverPhoto("u1"))?.draft?.text).toBe("new");
+  });
+
   test("a damaged or older draft doesn't get in the way of the photos", async () => {
     for (const text of ["{", JSON.stringify({ draft: "d0", text: "old", photos: [] })]) {
       gallery.mockClear();
@@ -194,6 +226,15 @@ test("an ordinary choice leaves nothing behind", async () => {
   expect(await pickPhotos(purpose, 9, draft)).toEqual([chosen]);
   expect(draftLeft()).toBe(false);
   expect(await recoverPhoto("u1")).toBe(null);
+});
+
+test("the gallery opens again after each choice, even a failed one", async () => {
+  const chosen = photo("c");
+  gallery.mockRejectedValueOnce(new Error("no gallery"));
+  expect(await pickPhotos(purpose, 9)).toEqual([]);
+  gallery.mockResolvedValue({ assets: [chosen] });
+  for (let i = 0; i < 2; i++)
+    expect(await pickPhotos(purpose, 9)).toEqual([chosen]);
 });
 
 test("an iPhone never writes the message to a file", async () => {
