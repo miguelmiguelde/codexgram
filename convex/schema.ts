@@ -142,5 +142,34 @@ export default defineSchema({
     clientId: v.string(),
   })
     .index("by_conversation", ["conversationId"])
+    .index("by_media", ["mediaId"])
+    .index("by_sender_and_client", ["senderId", "clientId"]),
+
+  // The next two are separate from `messages` for the same reason as the upload
+  // tables above.
+
+  /** Messages one member deleted for themselves. The other still sees them. */
+  hiddenMessages: defineTable({
+    messageId: v.id("messages"),
+    profileId: v.id("profiles"),
+    conversationId: v.id("conversations"),
+    // When the message was sent, to go through these alongside the messages.
+    sentAt: v.number(),
+  })
+    .index("by_message", ["messageId", "profileId"])
+    .index("by_side", ["conversationId", "profileId", "sentAt"]),
+
+  /**
+   * What's left of a message that's gone for both: nothing of its content, but
+   * enough that a phone sending or deleting it again gets the right answer.
+   */
+  deletedMessages: defineTable({
+    messageId: v.id("messages"),
+    conversationId: v.id("conversations"),
+    senderId: v.id("profiles"),
+    clientId: v.string(),
+    sentAt: v.number(),
+  })
+    .index("by_message", ["messageId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),
 });

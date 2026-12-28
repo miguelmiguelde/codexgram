@@ -47,6 +47,13 @@ vi.mock("@/chat/Outbox", () => ({
     hold: queue.hold,
   }),
 }));
+/** What the server says about the message of an open photo. */
+let hasPhoto: boolean | undefined;
+vi.mock("convex/react", async (original) => ({
+  ...(await original<object>()),
+  useQuery: (_: unknown, args: unknown) =>
+    args === "skip" ? undefined : hasPhoto,
+}));
 let params: Record<string, string> = {};
 vi.mock("expo-router", () => ({ useLocalSearchParams: () => params }));
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
@@ -70,6 +77,7 @@ beforeEach(() => {
   document.body.innerHTML = "<div></div>";
   root = createRoot(container());
   image = undefined;
+  hasPhoto = true;
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -211,6 +219,15 @@ describe("a photo opened full screen while it's being sent", () => {
     await act(sendMore);
     expect(queue.getState().delivered.c1).toBe(undefined);
     expect(Object.keys(queue.getState().delivered)).toHaveLength(100);
+  });
+
+  test("is unavailable once its message is deleted, whatever this phone still has", async () => {
+    await finish("deliver");
+    hasPhoto = false;
+    await render(<ChatPhotoViewer key="again" />);
+    expect(viewed).toBe(null);
+    await act(async () => queue.forgetPhoto("c1"));
+    expect(viewed).toBe(null);
   });
 
   test("is unavailable if it also couldn't be sent", async () => {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import ChatScreen from "@/app/chat/[id]";
 import { OutboxProvider } from "@/chat/Outbox";
 import type { Photo } from "@/photos/picker";
+import { getFunctionName } from "convex/server";
 import { ConvexError } from "convex/values";
 
 const chosen = { uri: "file:///a.jpg", width: 3, height: 2 } as Photo;
@@ -15,19 +16,24 @@ const upload = vi.fn();
 const verify = vi.fn();
 const deliver = vi.fn();
 const alert = vi.fn();
+const remove = vi.fn();
+const clearMemoryCache = vi.fn(async () => true);
+/** The messages the server has, which a test can change. */
+let history = { results: [] as object[], status: "Exhausted", loadMore: vi.fn() };
 
 vi.mock("@/feed/use-photo-upload", () => ({
   usePhotoUpload: () => ({ send: upload, verify }),
 }));
 vi.mock("convex/react", async (original) => ({
   ...(await original<object>()),
-  useMutation: () => deliver,
+  useMutation: (mutation: Parameters<typeof getFunctionName>[0]) =>
+    getFunctionName(mutation) === "messages:remove" ? remove : deliver,
   useQuery: () => ({
     person: { id: "b0b0b0b0b0b0b0b0b0", username: "bob" },
     canSend: true,
     unread: 0,
   }),
-  usePaginatedQuery: () => ({ results: [], status: "Exhausted" }),
+  usePaginatedQuery: () => history,
 }));
 vi.mock("@/feed/FeedSession", () => ({
   useFeedSession: () => ({
@@ -46,7 +52,11 @@ vi.mock("@/photos/MemberPhoto", () => ({ useMemberPhoto: () => ({}) }));
 vi.mock("@/feed/open-profile", () => ({ openProfile: () => {} }));
 let ids = 0;
 vi.mock("expo-crypto", () => ({ randomUUID: () => `client${++ids}` }));
-vi.mock("expo-image", () => ({ Image: () => null }));
+vi.mock("expo-image", () => ({
+  Image: Object.assign(() => null, {
+    clearMemoryCache: () => clearMemoryCache(),
+  }),
+}));
 vi.mock("expo-status-bar", () => ({ StatusBar: () => null }));
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("expo-linear-gradient", () => ({ LinearGradient: () => null }));
@@ -73,10 +83,20 @@ vi.mock("react-native", () => {
       children,
       testID,
       onPress,
+      onLongPress,
       disabled,
-    }: Props & { onPress?: () => void; disabled?: boolean }) => (
+    }: Props & {
+      onPress?: () => void;
+      onLongPress?: () => void;
+      disabled?: boolean;
+    }) => (
       <div
         data-testid={testID}
+        onContextMenu={(event) => {
+          if (!onLongPress) return;
+          event.stopPropagation();
+          onLongPress();
+        }}
         onClick={(event) => {
           if (!onPress) return;
           event.stopPropagation();
@@ -132,7 +152,19 @@ let root: { render: (node: ReactNode) => void; unmount: () => void };
 const find = (testID: string) =>
   document.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
 const tap = (testID: string) => act(async () => find(testID)!.click());
-const history = () => find("chat-history")!.textContent;
+const shown = () => find("chat-history")!.textContent;
+/** The buttons of the newest dialog. */
+const buttons = () =>
+  (alert.mock.lastCall as [string, string, { text: string; onPress: () => void }[]])[2];
+const hold = (testID: string) =>
+  act(async () => {
+    find(testID)!.dispatchEvent(new Event("contextmenu", { bubbles: true }));
+  });
+/** Not returned, or this would wait for a retry to finish. */
+const press = (option: string) =>
+  act(async () => {
+    buttons().find(({ text }) => text === option)!.onPress();
+  });
 const delivered = () => deliver.mock.calls.map(([{ text }]) => text);
 
 async function write(text: string) {
@@ -154,15 +186,20 @@ async function sendPhoto(caption: string) {
 /** Presses a button of the "Message not sent" dialog. */
 async function choose(option: string) {
   await tap("chat-photo-sending");
-  const [, , buttons] = alert.mock.lastCall as [
-    string,
-    string,
-    { text: string; onPress: () => void }[],
-  ];
-  // Not returned, or this would wait for the retry to finish.
-  await act(async () => {
-    buttons.find(({ text }) => text === option)!.onPress();
-  });
+  await press(option);
+}
+const render = () =>
+  act(async () =>
+    root.render(
+      <OutboxProvider>
+        <ChatScreen />
+      </OutboxProvider>,
+    ),
+  );
+/** Has the server send these messages, newest first. */
+async function receive(results: object[], status = "Exhausted") {
+  history = { ...history, results, status };
+  await render();
 }
 const forever = () => new Promise<never>(() => {});
 
@@ -173,15 +210,12 @@ beforeEach(async () => {
   verify.mockReset().mockResolvedValue(null);
   deliver.mockReset().mockResolvedValue("message");
   alert.mockReset();
+  remove.mockReset().mockResolvedValue(null);
+  clearMemoryCache.mockClear();
+  history = { results: [], status: "Exhausted", loadMore: vi.fn() };
   document.body.innerHTML = "<div></div>";
   root = createRoot(document.body.firstElementChild!);
-  await act(async () =>
-    root.render(
-      <OutboxProvider>
-        <ChatScreen />
-      </OutboxProvider>,
-    ),
-  );
+  await render();
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -193,13 +227,13 @@ describe("cancelling a photo from the chat", () => {
     upload.mockImplementationOnce(forever);
     await sendPhoto("stuck");
     await write("next");
-    expect(history()).toContain("Uploading photo…");
+    expect(shown()).toContain("Uploading photo…");
     expect(delivered()).toEqual([]);
 
     await tap("cancel-upload");
     expect(upload.mock.calls[0][3].aborted).toBe(true);
     expect(delivered()).toEqual(["next"]);
-    expect(history()).toBe("");
+    expect(shown()).toBe("");
   });
 
   test("while its upload is being checked sends the message after it", async () => {
@@ -211,7 +245,7 @@ describe("cancelling a photo from the chat", () => {
 
     await tap("cancel-upload");
     expect(delivered()).toEqual(["next"]);
-    expect(history()).toBe("");
+    expect(shown()).toBe("");
   });
 
   test.each([
@@ -220,7 +254,7 @@ describe("cancelling a photo from the chat", () => {
   ])("while its retry is stuck in the %s sends the message after it", async (_, step) => {
     step.mockRejectedValueOnce(new Error("offline"));
     await sendPhoto("stuck");
-    expect(history()).toContain("Not sent. Tap for options.");
+    expect(shown()).toContain("Not sent. Tap for options.");
     // The dialog has its own way to delete it.
     expect(find("cancel-upload")).toBe(null);
 
@@ -232,7 +266,7 @@ describe("cancelling a photo from the chat", () => {
 
     await tap("cancel-upload");
     expect(delivered()).toEqual(["next"]);
-    expect(history()).toBe("");
+    expect(shown()).toBe("");
   });
 
   test("is offered until it's being delivered, and again if that needs a new upload", async () => {
@@ -244,7 +278,7 @@ describe("cancelling a photo from the chat", () => {
     expect(delivered()).toEqual(["photo"]);
     // The other person may have it already.
     expect(find("cancel-upload")).toBe(null);
-    expect(history()).toContain("Sending…");
+    expect(shown()).toContain("Sending…");
 
     upload.mockImplementationOnce(forever);
     await act(async () =>
@@ -276,7 +310,72 @@ describe("cancelling a photo from the chat", () => {
   test("isn't offered for a text", async () => {
     deliver.mockImplementationOnce(forever);
     await write("hello");
-    expect(history()).toContain("Sending…");
+    expect(shown()).toContain("Sending…");
     expect(find("cancel-upload")).toBe(null);
+  });
+});
+
+describe("deleting a message from the chat", () => {
+  const mine = { id: "m1", outgoing: true, text: "mine", createdAt: 1, clientId: "k1" };
+  const theirs = { id: "m2", outgoing: false, text: "theirs", createdAt: 2 };
+  const options = () => buttons().map(({ text }) => text);
+
+  test("offers both ways for a message I sent, and one for a received one", async () => {
+    await receive([theirs, mine]);
+    await hold("bubble-m2");
+    expect(options()).toEqual(["Cancel", "Delete for me"]);
+    await hold("bubble-k1");
+    expect(options()).toEqual(["Cancel", "Delete for me", "Delete for everyone"]);
+    expect(remove).not.toHaveBeenCalled();
+    await press("Delete for me");
+    expect(remove.mock.calls).toEqual([[{ id: "m1", scope: "me" }]]);
+  });
+
+  test("asks again before deleting for everyone", async () => {
+    await receive([mine]);
+    await hold("bubble-k1");
+    await press("Delete for everyone");
+    expect(alert.mock.lastCall![0]).toBe("Delete for everyone?");
+    expect(options()).toEqual(["Cancel", "Delete"]);
+    expect(remove).not.toHaveBeenCalled();
+    await press("Delete");
+    expect(remove.mock.calls).toEqual([[{ id: "m1", scope: "everyone" }]]);
+  });
+
+  test("works on the photo itself, and says when it fails", async () => {
+    await receive([{ ...theirs, text: "", photo: { ratio: 1 } }]);
+    await hold("chat-photo-m2");
+    remove.mockRejectedValueOnce(new ConvexError("Nope."));
+    await press("Delete for me");
+    expect(alert.mock.lastCall!.slice(0, 2)).toEqual([
+      "Couldn’t delete the message",
+      "Nope.",
+    ]);
+  });
+
+  test("isn't offered for a message that's still being sent", async () => {
+    deliver.mockImplementationOnce(forever);
+    await write("hello");
+    await hold("bubble-client1");
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  test("a photo deleted by either member leaves this phone's memory", async () => {
+    const photo = { ...theirs, photo: { ratio: 1 } };
+    await receive([photo, mine]);
+    // Starting over, for example after reconnecting, isn't a deletion.
+    await receive([], "LoadingFirstPage");
+    await receive([photo, mine]);
+    // Neither is losing a text.
+    await receive([photo]);
+    expect(clearMemoryCache).not.toHaveBeenCalled();
+    await receive([]);
+    expect(clearMemoryCache).toHaveBeenCalledTimes(1);
+    expect(find("chat-photo-m2")).toBe(null);
+  });
+
+  test("older messages keep loading past a page that was all deleted", async () => {
+    await receive([], "CanLoadMore");
+    expect(history.loadMore).toHaveBeenCalled();
   });
 });

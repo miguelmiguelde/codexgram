@@ -3,14 +3,15 @@ import {
   paginationResultValidator,
 } from "convex/server";
 import { ConvexError, v } from "convex/values";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import {
   internalQuery,
   mutation,
   query,
+  type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { attach, isFor } from "./media";
+import { attach, discardUnused, isFor } from "./media";
 import { photoExpired } from "./model/errors";
 import { areMutual } from "./model/follows";
 import { deliveryUrl } from "./model/cloudinary";
@@ -39,6 +40,78 @@ const findSide = (
       q.eq("profileId", profileId).eq("otherId", otherId),
     )
     .unique();
+
+/** The same row, for when the conversation is known but not who else is in it. */
+const findMember = (
+  ctx: QueryCtx,
+  conversationId: Id<"conversations">,
+  profileId: Id<"profiles">,
+) =>
+  ctx.db
+    .query("conversationMembers")
+    .withIndex("by_conversation", (q) =>
+      q.eq("conversationId", conversationId).eq("profileId", profileId),
+    )
+    .unique();
+
+/** Whether a member deleted the message for themselves. */
+const isHidden = async (
+  ctx: QueryCtx,
+  messageId: Id<"messages">,
+  profileId: Id<"profiles">,
+) =>
+  (await ctx.db
+    .query("hiddenMessages")
+    .withIndex("by_message", (q) =>
+      q.eq("messageId", messageId).eq("profileId", profileId),
+    )
+    .unique()) !== null;
+
+const findDeleted = (ctx: QueryCtx, messageId: Id<"messages">) =>
+  ctx.db
+    .query("deletedMessages")
+    .withIndex("by_message", (q) => q.eq("messageId", messageId))
+    .unique();
+
+/**
+ * The messages a member can still see, newest first. Goes through the hidden
+ * ones alongside, which takes two index ranges however many there are.
+ */
+async function* visibleTo(
+  ctx: QueryCtx,
+  { conversationId, profileId }: Doc<"conversationMembers">,
+  after = 0,
+) {
+  const hides = ctx.db
+    .query("hiddenMessages")
+    .withIndex("by_side", (q) =>
+      q
+        .eq("conversationId", conversationId)
+        .eq("profileId", profileId)
+        .gt("sentAt", after),
+    )
+    .order("desc")
+    [Symbol.asyncIterator]();
+  try {
+    const hidden = new Set<Id<"messages">>();
+    let next = await hides.next();
+    const messages = ctx.db
+      .query("messages")
+      .withIndex("by_conversation", (q) =>
+        q.eq("conversationId", conversationId).gt("_creationTime", after),
+      )
+      .order("desc");
+    for await (const message of messages) {
+      while (!next.done && next.value.sentAt >= message._creationTime) {
+        hidden.add(next.value.messageId);
+        next = await hides.next();
+      }
+      if (!hidden.delete(message._id)) yield message;
+    }
+  } finally {
+    await hides.return?.();
+  }
+}
 
 const inboxRow = v.object({
   person: profileView,
@@ -79,12 +152,13 @@ export const inbox = query({
           ctx.db.get("messages", side.lastMessageId),
           areMutual(ctx, viewer._id, side.otherId),
         ]);
+        // Kept on the last message when the member has deleted all of them.
+        if (!last || (await isHidden(ctx, last._id, viewer._id))) return null;
         const rooms = mutual
           ? await presence.listUser(ctx, side.otherId, true, 1)
           : [];
         return (
-          person &&
-          last && {
+          person && {
             person,
             text: last.text,
             photo: !!last.mediaId,
@@ -172,7 +246,10 @@ export const thread = query({
   },
 });
 
-/** Newest first. */
+/**
+ * Newest first. Messages the member deleted are left out, so a page can come
+ * back short, or even empty, before the last one.
+ */
 export const list = query({
   args: { profileId: v.string(), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(
@@ -200,55 +277,63 @@ export const list = query({
       )
       .order("desc")
       .paginate(paginationOpts);
-    return {
-      ...result,
-      page: await Promise.all(
-        result.page.map(async (row) => {
-          const outgoing = row.senderId === viewer._id;
-          const media =
-            row.mediaId && (await ctx.db.get("media", row.mediaId));
-          return {
-            id: row._id,
-            outgoing,
-            text: row.text,
-            photo: media
-              ? { ratio: (media.width ?? 1) / (media.height ?? 1) }
-              : undefined,
-            createdAt: row._creationTime,
-            clientId: outgoing ? row.clientId : undefined,
-          };
-        }),
-      ),
-    };
+    const rows = await Promise.all(
+      result.page.map(async (row) => {
+        if (await isHidden(ctx, row._id, viewer._id)) return null;
+        const outgoing = row.senderId === viewer._id;
+        const media = row.mediaId && (await ctx.db.get("media", row.mediaId));
+        return {
+          id: row._id,
+          outgoing,
+          text: row.text,
+          photo: media
+            ? { ratio: (media.width ?? 1) / (media.height ?? 1) }
+            : undefined,
+          createdAt: row._creationTime,
+          clientId: outgoing ? row.clientId : undefined,
+        };
+      }),
+    );
+    return { ...result, page: rows.filter((row) => row !== null) };
   },
 });
 
+/** A message's photo, or null unless the caller can still see that message. */
+async function findPhoto(ctx: QueryCtx, messageId: string) {
+  const viewer = await getViewer(ctx);
+  // Comes from a URL or a route, so it may not be a valid ID.
+  const id = ctx.db.normalizeId("messages", messageId);
+  const message = viewer && id && (await ctx.db.get("messages", id));
+  if (
+    !viewer ||
+    !message?.mediaId ||
+    !(await findMember(ctx, message.conversationId, viewer._id)) ||
+    (await isHidden(ctx, message._id, viewer._id))
+  )
+    return null;
+  return await ctx.db.get("media", message.mediaId);
+}
+
+/** Lets an open photo close itself to the member once its message is deleted. */
+export const hasPhoto = query({
+  args: { messageId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { messageId }) =>
+    (await findPhoto(ctx, messageId)) !== null,
+});
+
 /**
- * Where a message's photo is stored, or null unless the caller is in that
+ * Where a message's photo is stored, or nowhere unless the caller is in that
  * conversation. The result is a permanent link, so it must stay on the server.
  */
 export const photoUrl = internalQuery({
   args: {
-    // Comes from a URL, so it may not be a valid ID.
     messageId: v.string(),
     size: v.union(v.literal("chat"), v.literal("chatThumbnail")),
   },
   returns: v.array(v.string()),
   handler: async (ctx, { messageId, size }) => {
-    const viewer = await getViewer(ctx);
-    const id = ctx.db.normalizeId("messages", messageId);
-    if (!viewer || !id) return [];
-    const message = await ctx.db.get("messages", id);
-    if (!message?.mediaId) return [];
-    const side = await ctx.db
-      .query("conversationMembers")
-      .withIndex("by_conversation", (q) =>
-        q
-          .eq("conversationId", message.conversationId)
-          .eq("profileId", viewer._id),
-      )
-      .unique();
-    const media = side && (await ctx.db.get("media", message.mediaId));
+    const media = await findPhoto(ctx, messageId);
     return media ? [await deliveryUrl(media, size)] : [];
   },
 });
@@ -284,6 +369,14 @@ export const send = mutation({
         throw new ConvexError("This message was already sent differently.");
       return delivered._id;
     }
+    // Sent and since deleted for both, so it must not come back.
+    const deleted = await ctx.db
+      .query("deletedMessages")
+      .withIndex("by_sender_and_client", (q) =>
+        q.eq("senderId", viewer._id).eq("clientId", clientId),
+      )
+      .unique();
+    if (deleted) return deleted.messageId;
 
     if (!text && !mediaId) throw new ConvexError("Write a message first.");
     if (text.length > maxLength)
@@ -347,6 +440,107 @@ export const send = mutation({
 });
 
 /**
+ * Brings one member's preview and unread count up to date with a message they're
+ * about to stop seeing.
+ */
+async function leaveOut(
+  ctx: MutationCtx,
+  side: Doc<"conversationMembers">,
+  message: Doc<"messages">,
+) {
+  const changes: Partial<Doc<"conversationMembers">> = {};
+  if (side.unread && message.senderId !== side.profileId) {
+    // The unread ones are the newest received, so this is one of them unless
+    // that many came after it.
+    let newer = 0;
+    let scanned = 0;
+    for await (const { senderId } of visibleTo(
+      ctx,
+      side,
+      message._creationTime,
+    )) {
+      if (senderId !== side.profileId) newer++;
+      if (newer === side.unread || ++scanned === maxScanned) break;
+    }
+    if (newer < side.unread) changes.unread = side.unread - 1;
+  }
+  if (side.lastMessageId === message._id)
+    for await (const { _id, _creationTime } of visibleTo(ctx, side)) {
+      if (_id === message._id) continue;
+      changes.lastMessageId = _id;
+      changes.lastMessageAt = _creationTime;
+      break;
+    }
+  await ctx.db.patch("conversationMembers", side._id, changes);
+}
+
+/** Removes a message for both members, and its photo with it. */
+async function erase(ctx: MutationCtx, message: Doc<"messages">) {
+  const { _id: messageId, conversationId, senderId, clientId } = message;
+  const sides = await ctx.db
+    .query("conversationMembers")
+    .withIndex("by_conversation", (q) => q.eq("conversationId", conversationId))
+    .collect();
+  for (const side of sides)
+    if (!(await isHidden(ctx, messageId, side.profileId)))
+      await leaveOut(ctx, side, message);
+  const hides = await ctx.db
+    .query("hiddenMessages")
+    .withIndex("by_message", (q) => q.eq("messageId", messageId))
+    .collect();
+  for (const { _id } of hides) await ctx.db.delete("hiddenMessages", _id);
+  await ctx.db.delete("messages", messageId);
+  await ctx.db.insert("deletedMessages", {
+    messageId,
+    conversationId,
+    senderId,
+    clientId,
+    sentAt: message._creationTime,
+  });
+  // Queued in the same transaction, and retried until Cloudinary confirms it.
+  if (message.mediaId) await discardUnused(ctx, message.mediaId);
+}
+
+/**
+ * Deletes a message for the caller, or for both members if they sent it. Once
+ * both have deleted it for themselves it's gone too. Repeating it is harmless.
+ */
+export const remove = mutation({
+  args: {
+    id: v.id("messages"),
+    scope: v.union(v.literal("me"), v.literal("everyone")),
+  },
+  returns: v.null(),
+  handler: async (ctx, { id, scope }) => {
+    const viewer = await requireViewer(ctx);
+    const message = await ctx.db.get("messages", id);
+    const found = message ?? (await findDeleted(ctx, id));
+    const side =
+      found && (await findMember(ctx, found.conversationId, viewer._id));
+    // The same answer whether it's someone else's or doesn't exist.
+    if (!side) throw new ConvexError("That message can’t be deleted.");
+    if (scope === "everyone" && found.senderId !== viewer._id)
+      throw new ConvexError(
+        "Only the person who sent a message can delete it for everyone.",
+      );
+    if (!message) return null;
+    if (scope === "everyone" || (await isHidden(ctx, id, side.otherId))) {
+      await erase(ctx, message);
+      return null;
+    }
+    if (await isHidden(ctx, id, viewer._id)) return null;
+    await leaveOut(ctx, side, message);
+    await ctx.db.insert("hiddenMessages", {
+      messageId: id,
+      profileId: viewer._id,
+      conversationId: message.conversationId,
+      sentAt: message._creationTime,
+    });
+    return null;
+  },
+});
+
+/**
  * Records that the viewer has seen everything up to and including a message.
  * Anything newer stays unread, and an acknowledgment that arrives late can only
  * lower the count, never raise it. The other member isn't told.
@@ -358,20 +552,15 @@ export const markRead = mutation({
     const viewer = await requireViewer(ctx);
     const side = await findSide(ctx, viewer._id, profileId);
     if (!side?.unread) return null;
-    const seen = await ctx.db.get("messages", through);
+    const message = await ctx.db.get("messages", through);
+    // It may have been deleted while it was on screen.
+    const seen = message ?? (await findDeleted(ctx, through));
     if (seen?.conversationId !== side.conversationId) return null;
+    const seenAt = "sentAt" in seen ? seen.sentAt : seen._creationTime;
     // Newest first, stopping once the count can't get any lower.
     let unread = 0;
-    const newer = ctx.db
-      .query("messages")
-      .withIndex("by_conversation", (q) =>
-        q
-          .eq("conversationId", side.conversationId)
-          .gt("_creationTime", seen._creationTime),
-      )
-      .order("desc");
     let scanned = 0;
-    for await (const { senderId } of newer) {
+    for await (const { senderId } of visibleTo(ctx, side, seenAt)) {
       if (senderId !== viewer._id) unread++;
       if (unread === side.unread || ++scanned === maxScanned) return null;
     }

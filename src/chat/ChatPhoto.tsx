@@ -19,7 +19,9 @@ type Props = {
   photo: BubblePhoto;
   width: number;
   accessibilityLabel: string;
+  accessibilityHint?: string;
   onPress: () => void;
+  onLongPress?: () => void;
 };
 
 /** A photo inside a chat bubble. */
@@ -27,7 +29,9 @@ export function ChatPhoto({
   photo,
   width,
   accessibilityLabel,
+  accessibilityHint,
   onPress,
+  onLongPress,
 }: Props) {
   const { ratio, uri, onMissing, messageId, progress } = photo;
   const remote = useMemberPhoto(
@@ -38,7 +42,9 @@ export function ChatPhoto({
       testID={`chat-photo-${messageId ?? "sending"}`}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
       onPress={remote.failed ? remote.retry : onPress}
+      onLongPress={onLongPress}
       // Very tall and very wide photos are cropped here, not full screen.
       style={{ width, height: width / Math.min(Math.max(ratio, 0.7), 1.8) }}
     >
