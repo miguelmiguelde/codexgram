@@ -10,6 +10,7 @@ import { router } from "expo-router";
 import {
   createContext,
   useContext,
+  useEffect,
   useRef,
   useState,
   type ReactNode,
@@ -80,15 +81,21 @@ function useFeedState() {
     if (chosen) setPhoto(chosen);
   }
 
-  const { recovered, takeRecovered } = useRecoveredPhoto(
+  const { recovered, takeRecovered, holdRecovery } = useRecoveredPhoto(
     me && user?.id,
     setPhoto,
   );
+  useEffect(() => (photo ? holdRecovery() : undefined), [photo, holdRecovery]);
+  /** The new post was shared or given up. */
+  function endPost() {
+    setPhoto(undefined);
+    if (recovered?.purpose.kind === "post") takeRecovered();
+  }
 
   function share(text: string) {
     if (!photo) return;
     publish(photo, text);
-    setPhoto(undefined);
+    endPost();
     // Home shows the upload's progress.
     router.navigate("/home");
     afterShare.current?.();
@@ -104,6 +111,7 @@ function useFeedState() {
     },
     recovered,
     takeRecovered,
+    holdRecovery,
     feed,
     homePosts,
     loadMorePosts,
@@ -116,7 +124,7 @@ function useFeedState() {
     discard,
     photo,
     share,
-    close: () => setPhoto(undefined),
+    close: endPost,
   };
 }
 

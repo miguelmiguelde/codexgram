@@ -145,7 +145,13 @@ function Chat({ id }: { id: string | null }) {
     changePhotos(() => before);
   }
   useEffect(() => {
-    if (rescued) takeRecovered();
+    if (!rescued) return;
+    if (rescued.retake)
+      Alert.alert(
+        "Your photo wasn’t added",
+        "Android closed Codexgram while the camera was open. If you took a photo, take it again or choose one from your gallery.",
+      );
+    takeRecovered();
   }, [rescued, takeRecovered]);
   const disabled = !draft.trim() && !photos.length;
   const person = thread?.person;

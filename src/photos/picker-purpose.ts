@@ -21,6 +21,11 @@ export type Interrupted = {
   purpose: PickerPurpose;
   photos: ImagePickerAsset[];
   draft?: ChatDraft;
+  /**
+   * There may be a photo from the camera, but it can't be told whose the ones
+   * on this phone are. The member is asked for it again.
+   */
+  retake?: true;
 };
 
 export const isEmpty = ({ text, photos }: Unsent) =>
@@ -37,15 +42,19 @@ export function parseDraft(saved: string, id: string): ChatDraft | null {
 }
 
 /** Reads the interrupted choices, without any that are damaged. */
-export function parseRecovered(saved: string): Interrupted[] {
-  const list: unknown = JSON.parse(saved);
-  if (!Array.isArray(list)) return [];
+export function parseRecovered(list: any[]): Interrupted[] {
   return list.flatMap((one) => {
     const purpose = parsePurpose(JSON.stringify(one?.purpose ?? null));
     const found = parseUnsent({ text: "", photos: one?.photos });
     if (typeof one?.id !== "string" || !purpose || !found) return [];
     const draft = (one.draft && parseMessage(one.draft)) || undefined;
-    return { id: one.id, purpose, photos: found.photos, draft };
+    return {
+      id: one.id,
+      purpose,
+      photos: found.photos,
+      draft,
+      ...(one.retake === true && { retake: true as const }),
+    };
   });
 }
 
@@ -94,6 +103,29 @@ export const newestSince = <T extends { size: number; modifiedAt: number }>(
     .filter(({ size, modifiedAt }) => size > 0 && modifiedAt >= since)
     .sort((a, b) => b.modifiedAt - a.modifiedAt)
     .at(0);
+
+/**
+ * What tells one saved choice from another. Those from older versions have no
+ * ID, but always give the same answer.
+ */
+export function choiceId(saved: string): string {
+  try {
+    const { choice, chosen: _, ...rest } = JSON.parse(saved);
+    return typeof choice === "string" ? choice : JSON.stringify(rest);
+  } catch {
+    return saved;
+  }
+}
+
+/** The photos Android handed over, if they were noted with the choice. */
+export function chosenPhotos(saved: string) {
+  try {
+    const { chosen } = JSON.parse(saved);
+    return parseUnsent({ text: "", photos: chosen })?.photos ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /** When the camera was opened, or null if the gallery was. */
 export function cameraOpenedAt(saved: string) {

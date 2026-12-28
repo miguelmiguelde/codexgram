@@ -10,7 +10,14 @@ const newPhone = () => ({
   camera: vi.fn(),
   /** Holds back changes to the secure store. */
   storing: undefined as ((key: string) => Promise<void> | undefined) | undefined,
+  /** Whether the phone fails to do this with a file, or a key in the store. */
+  fails: undefined as ((what: Step, name: string) => boolean) | undefined,
 });
+type Step = "read" | "write" | "delete";
+function attempt(what: Step, name: string) {
+  if (phone.fails?.(what, name.split("/").at(-1)!))
+    throw new Error(`Couldn't ${what} ${name}`);
+}
 const kept = globalThis as { phone?: ReturnType<typeof newPhone> };
 /**
  * A phone whose store and files outlive the app, for the module mocks below.
@@ -24,6 +31,7 @@ export function resetPhone() {
   phone.files.clear();
   phone.pending = null;
   phone.storing = undefined;
+  phone.fails = undefined;
   phone.gallery.mockReset().mockImplementation(never);
   phone.camera.mockReset().mockImplementation(never);
 }
@@ -38,11 +46,16 @@ export function photo(name: string) {
 export const secureStore = {
   setItemAsync: async (key: string, value: string) => {
     await phone.storing?.(key);
+    attempt("write", key);
     phone.secure.set(key, value);
   },
-  getItemAsync: async (key: string) => phone.secure.get(key) ?? null,
+  getItemAsync: async (key: string) => {
+    attempt("read", key);
+    return phone.secure.get(key) ?? null;
+  },
   deleteItemAsync: async (key: string) => {
     await phone.storing?.(key);
+    attempt("delete", key);
     phone.secure.delete(key);
   },
 };
@@ -62,13 +75,18 @@ class File {
     return phone.files.get(this.uri)!.modifiedAt;
   }
   async write(text: string) {
+    // As on a phone, which empties the file first.
+    if (phone.fails) phone.files.set(this.uri, { text: "", modifiedAt: 0 });
+    attempt("write", this.uri);
     phone.files.set(this.uri, { text, modifiedAt: Date.now() });
   }
   async text() {
     if (!this.exists) throw new Error("No such file");
+    attempt("read", this.uri);
     return phone.files.get(this.uri)!.text;
   }
   delete() {
+    attempt("delete", this.uri);
     if (!phone.files.delete(this.uri)) throw new Error("No such file");
   }
 }

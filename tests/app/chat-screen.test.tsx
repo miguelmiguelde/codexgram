@@ -414,6 +414,22 @@ describe("a message recovered after Android closed the app", () => {
     expect(sent()).toEqual(["file:///a.jpg", "file:///b.jpg", "file:///c.jpg"]);
   });
 
+  test("asks once for a photo that can't be told apart, and keeps the rest", async () => {
+    recovered = {
+      purpose: { kind: "chat", to: "b0b0b0b0b0b0b0b0b0", userId: "u1", draft: "d" },
+      photos: [],
+      draft: { text: "trip", photos: [file("a")] },
+      retake: true,
+    };
+    await render();
+    await render();
+    expect(alert.mock.calls).toEqual([
+      ["Your photo wasn’t added", expect.stringContaining("take it again or choose one")],
+    ]);
+    expect(text()).toBe("trip");
+    expect(previews()).toBe(1);
+  });
+
   test("never holds more than 10 photos", async () => {
     const many = (from: number, count: number) =>
       Array.from({ length: count }, (_, i) => file(`p${from + i}`));

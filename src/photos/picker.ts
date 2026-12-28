@@ -15,6 +15,8 @@ import {
 } from "./picker-lock";
 import {
   cameraOpenedAt,
+  choiceId,
+  chosenPhotos,
   isEmpty,
   newestSince,
   parseDraft,
@@ -24,7 +26,15 @@ import {
   type PickerPurpose,
   type Unsent,
 } from "./picker-purpose";
-import { readRecovered, writeRecovered } from "./recovered-store";
+import {
+  clearTaken,
+  readRecovered,
+  readTaken,
+  saveTaken,
+  sweepRecovered,
+  updateRecovered,
+  without,
+} from "./recovered-store";
 
 export type Photo = ImagePicker.ImagePickerAsset;
 export type { ChatDraft, PickerPurpose } from "./picker-purpose";
@@ -45,26 +55,46 @@ const square: ImagePicker.ImagePickerOptions = {
 const draftFile = () => new File(Paths.cache, "chat-draft.json");
 
 /**
- * What was in the picker's folder when the camera opened, so that none of it is
- * taken for the new photo. Dates alone don't tell: the clock can be changed.
+ * What was in the picker's folder when the camera opened, and for which choice.
+ * Only a file that's not in this list can be the new photo. Dates don't tell:
+ * the clock can be changed, and another member may have left files here.
  */
 const beforeCameraFile = () => new File(Paths.cache, "camera-before.json");
 
-/** Recovered choices a screen has, which are still stored. See `dropTaken`. */
+/**
+ * Choices that are finished with: a screen has them, or they were dropped. Each
+ * stays here until nothing of it is stored any more. See `dropTaken`.
+ */
 const taken = new Set<string>();
+/** Whether `taken` has those that couldn't be deleted before a restart. */
+let isTakenRead = false;
+
+/** Picks up what an earlier run of the app couldn't finish. */
+async function readTakenOnce() {
+  if (isTakenRead) return;
+  const { ids, isAll } = await readTaken();
+  for (const id of ids) taken.add(id);
+  isTakenRead = isAll;
+  // Files that nothing refers to any more.
+  await sweepRecovered().catch(() => {});
+  if (isAll && !recordOwner() && !(await SecureStore.getItemAsync(key)))
+    await clearSaved().catch(() => {});
+}
 
 /** Drops everything, for signing out. A choice made after that is kept. */
 export function forgetPicker() {
   endChoice(currentChoice());
   return inTurn(async () => {
-    taken.clear();
-    // Each even if the other fails.
-    const results = await Promise.allSettled([
-      writeRecovered([]),
-      clearSaved(),
-    ]);
-    for (const result of results)
-      if (result.status === "rejected") throw result.reason;
+    setRecordOwner(null);
+    // By ID, so that nothing comes back if it can't be deleted now.
+    for (const { id } of await readRecovered().catch(() => [])) taken.add(id);
+    const saved = await SecureStore.getItemAsync(key).catch(() => null);
+    if (saved) taken.add(choiceId(saved));
+    // Each even if another fails.
+    let failure: unknown;
+    for (const drop of [dropTaken, clearSaved, sweepRecovered])
+      await drop().catch((error) => (failure ??= error));
+    if (failure) throw failure;
   });
 }
 
@@ -73,31 +103,54 @@ export function forgetPicker() {
  * still to be recovered. Only to be called in turn, before any new choice.
  */
 export async function forgetOthers(userId: string) {
-  const all = await readRecovered();
-  const mine = all.filter(({ purpose }) => purpose.userId === userId);
-  if (mine.length < all.length) await writeRecovered(mine);
+  await dropTaken().catch(warnUnsaved);
+  let isKept = false;
+  await updateRecovered((all) => {
+    const mine = without(
+      all,
+      ({ id, purpose }) => purpose.userId !== userId || taken.has(id),
+    );
+    isKept = mine.length > 0;
+    return mine;
+  });
+  await sweepRecovered();
   const saved = await SecureStore.getItemAsync(key);
-  if (saved && parsePurpose(saved, userId)) return true;
+  if (saved && !taken.has(choiceId(saved)) && parsePurpose(saved, userId))
+    return true;
   await clearSaved();
-  return mine.length > 0;
+  return isKept;
 }
 
 /** Notes that a screen has this one, so it needn't be recovered any more. */
 export function takeRecovered(id: string) {
   taken.add(id);
-  return inTurn(dropTaken);
+  return inTurn(() => dropTaken());
 }
 
 /**
  * Not while the gallery or camera is open: what's kept for that choice doesn't
  * include it, so if Android closes the app now, this is all that's left of it.
+ *
+ * If something can't be deleted, its ID is stored instead, so that a restart
+ * doesn't bring it back. Every later turn tries again.
  */
-async function dropTaken() {
-  if (recordOwner() || !taken.size) return;
-  const all = await readRecovered();
-  const left = all.filter(({ id }) => !taken.has(id));
-  if (left.length < all.length) await writeRecovered(left);
-  taken.clear();
+async function dropTaken(evenNow = false) {
+  await readTakenOnce();
+  if ((recordOwner() && !evenNow) || !taken.size) return;
+  const ids = new Set(taken);
+  try {
+    await updateRecovered((all) => without(all, ({ id }) => ids.has(id)));
+    if (!recordOwner()) {
+      // Still there if it couldn't be cleared at the time.
+      const saved = await SecureStore.getItemAsync(key);
+      if (saved && ids.has(choiceId(saved))) await clearSaved();
+    }
+  } catch (error) {
+    await saveTaken([...ids]);
+    throw error;
+  }
+  await clearTaken().catch(() => {});
+  for (const id of ids) taken.delete(id);
 }
 
 /** Only to be called in turn, by whoever owns the record. */
@@ -111,21 +164,26 @@ async function clearSaved() {
   }
 }
 
-/** Only Android closes the app. Choosing a photo works without this too. */
-async function keepDraft(draft: string, { text, photos, held }: ChatDraft) {
+/**
+ * Only Android closes the app. Choosing a photo works without this too, but not
+ * at the risk of losing a message.
+ */
+async function keepDraft(draft: string, message: ChatDraft) {
   if (Platform.OS !== "android") return;
+  const { text, photos, held } = message;
   try {
     await draftFile().write(JSON.stringify({ draft, text, photos, held }));
   } catch (error) {
+    if (hasMessage(message)) throw error;
     console.warn("Couldn't keep the draft", error);
   }
 }
 
-async function keepBeforeCamera() {
+async function keepBeforeCamera(choice: string) {
   if (Platform.OS !== "android") return;
   try {
     const uris = pickedFiles().map(({ uri }) => uri);
-    await beforeCameraFile().write(JSON.stringify(uris));
+    await beforeCameraFile().write(JSON.stringify({ choice, uris }));
   } catch (error) {
     console.warn("Couldn't list the earlier photos", error);
   }
@@ -175,26 +233,38 @@ async function open(
 ) {
   const mine = startChoice();
   if (!mine) return [];
+  const id = newId();
   try {
     await inTurn(async () => {
       // Signed out in the meantime.
       if (currentChoice() !== mine) return;
-      // What a restart interrupted is still to be recovered.
-      if (!recordOwner()) await setAside().catch(warnUnsaved);
+      if (!recordOwner()) {
+        await dropTaken().catch(warnUnsaved);
+        // What a restart interrupted is still to be recovered. If it can't be
+        // stored elsewhere it stays where it is, and nothing opens.
+        await setAside(purpose.userId);
+      }
       setRecordOwner(mine);
       if (purpose.kind === "chat" && purpose.draft && draft)
         await keepDraft(purpose.draft, draft);
-      if (cameraAt) await keepBeforeCamera();
-      await SecureStore.setItemAsync(
-        key,
-        JSON.stringify({ ...purpose, cameraAt }),
-      ).catch(() => {});
+      if (cameraAt) await keepBeforeCamera(id);
+      try {
+        await SecureStore.setItemAsync(
+          key,
+          JSON.stringify({ ...purpose, cameraAt, choice: id }),
+        );
+      } catch (error) {
+        if (Platform.OS === "android" && draft && hasMessage(draft))
+          throw error;
+      }
     });
     if (currentChoice() !== mine) return [];
     return (await launch()).assets ?? [];
   } finally {
     await inTurn(async () => {
-      if (recordOwner() === mine) await clearSaved().catch(() => {});
+      // It has ended, so it mustn't be recovered even if it can't be cleared.
+      if (recordOwner() === mine)
+        await clearSaved().catch(() => void taken.add(id));
       await dropTaken().catch(warnUnsaved);
     });
     endChoice(mine);
@@ -291,68 +361,94 @@ export async function recoverPhoto(
 ): Promise<Interrupted | null> {
   if (Platform.OS !== "android") return null;
   return await inTurn(async () => {
+    await dropTaken().catch(warnUnsaved);
     if (!recordOwner() || recordOwner() === interrupted) {
-      await setAside().catch(warnUnsaved);
+      await setAside(userId).catch(warnUnsaved);
+      // If that failed, whoever is next has to try it again.
+      setRecordOwner(null);
       endChoice(interrupted);
     }
-    const all = await readRecovered();
     // Only what's still there, and still this member's.
-    const left = all
-      .filter(({ purpose }) => purpose.userId === userId)
-      .map((one) => ({
-        ...withFiles({ ...one, text: "" }),
-        draft: one.draft && withDraftFiles(one.draft),
-      }))
-      .filter(hasContent);
+    let left: Interrupted[] = [];
+    try {
+      await updateRecovered((all) => {
+        left = all
+          .filter(({ purpose }) => purpose.userId === userId)
+          .map(withItsFiles)
+          .filter(hasContent);
+        return left.length < all.length ? left : all;
+      });
+    } catch (error) {
+      warnUnsaved(error);
+    }
     const found = left.findLast(
       ({ id }) => !delivered?.has(id) && !taken.has(id),
     );
-    const kept = left.filter((one) => delivered || one !== found);
-    if (kept.length < all.length)
-      await writeRecovered(kept.map(({ text: _, ...one }) => one)).catch(
-        warnUnsaved,
-      );
     if (!found) return null;
-    delivered?.add(found.id);
-    const { id, purpose, photos, draft } = found;
-    return { id, purpose, photos, draft };
+    if (delivered) delivered.add(found.id);
+    else {
+      taken.add(found.id);
+      await dropTaken(true).catch(warnUnsaved);
+    }
+    return found;
   });
 }
 
 const warnUnsaved = (error: unknown) =>
   console.warn("Couldn't store the interrupted choices", error);
 
-const hasContent = ({ photos, draft }: Omit<Interrupted, "id">) =>
-  photos.length > 0 ||
-  (!!draft && (!isEmpty(draft) || !!draft.held?.some((one) => !isEmpty(one))));
+const withItsFiles = (one: Interrupted): Interrupted => ({
+  ...one,
+  photos: withFiles({ text: "", photos: one.photos }).photos,
+  draft: one.draft && withDraftFiles(one.draft),
+});
+
+const hasMessage = (draft: ChatDraft) =>
+  !isEmpty(draft) || !!draft.held?.some((one) => !isEmpty(one));
+
+const hasContent = ({ photos, draft, retake }: Omit<Interrupted, "id">) =>
+  photos.length > 0 || !!retake || (!!draft && hasMessage(draft));
 
 /**
  * Moves the choice a restart interrupted to those still to be recovered, which
- * nothing replaces. Only to be called in turn.
+ * nothing replaces. Throws if it can't be stored there. It's only cleared once
+ * it is. Only to be called in turn.
  */
-async function setAside() {
+async function setAside(userId: string) {
   if (Platform.OS !== "android") return;
-  const saved = await SecureStore.getItemAsync(key).catch(() => null);
+  const saved = await SecureStore.getItemAsync(key);
   if (!saved) return;
-  const found = await collect(saved);
-  try {
-    if (!found) return;
-    const { purpose } = found;
-    const all = await readRecovered();
-    // Stored already, if the app was closed right between the two steps. That
-    // one is complete: Android hands over what was chosen only once.
-    if (all.some((one) => isSameMessage(one.purpose, purpose))) return;
-    const others = all.filter(
-      (one) =>
-        one.purpose.userId === purpose.userId &&
-        // Only chats have room for more than one.
-        (purpose.kind === "chat" || one.purpose.kind !== purpose.kind),
-    );
-    await writeRecovered([...others, { id: newId(), ...found }]);
-  } finally {
-    // Not before it's stored.
-    await clearSaved().catch(() => {});
+  const id = choiceId(saved);
+  const purpose = parsePurpose(saved, userId);
+  // Otherwise it's someone else's, or finished with.
+  if (purpose && !taken.has(id)) {
+    const { found, noted } = await collect(saved, id, purpose);
+    // Stored already, if the app was closed right between the two steps, or
+    // clearing failed. That one is complete.
+    const isStored = (all: Interrupted[]) =>
+      all.some((one) => one.id === id || isSameMessage(one.purpose, purpose));
+    try {
+      // Also tries again to store what couldn't be before.
+      await updateRecovered((all) =>
+        found && !isStored(all)
+          ? [
+              ...all.filter(
+                (one) =>
+                  one.purpose.userId === userId &&
+                  // Only chats have room for more than one.
+                  (purpose.kind === "chat" ||
+                    one.purpose.kind !== purpose.kind),
+              ),
+              found,
+            ]
+          : all,
+      );
+    } finally {
+      await noted;
+    }
   }
+  // If this fails, its ID tells that it's stored already.
+  await clearSaved().catch(() => {});
 }
 
 const isSameMessage = (a: PickerPurpose, b: PickerPurpose) =>
@@ -364,52 +460,91 @@ const isSameMessage = (a: PickerPurpose, b: PickerPurpose) =>
 
 const newId = () => `${Date.now()} ${Math.random()}`;
 
+/** What Android handed over for a choice, which it does only once. */
+let handedOver: { id: string; photos: Photo[] } | undefined;
+
 /** Reads what's kept for an interrupted choice, and what was chosen. */
-async function collect(saved: string): Promise<Omit<Interrupted, "id"> | null> {
-  const purpose = parsePurpose(saved);
+async function collect(saved: string, id: string, purpose: PickerPurpose) {
   const draft =
-    (purpose?.kind === "chat" &&
+    (purpose.kind === "chat" &&
       purpose.draft &&
       (await savedDraft(purpose.draft))) ||
     undefined;
-  if (!purpose) return null;
-  const result = await ImagePicker.getPendingResultAsync().catch(() => null);
-  const chosen = (result && "assets" in result && result.assets) || [];
-  const shot = chosen.length
-    ? undefined
-    : await findCameraPhoto(cameraOpenedAt(saved)).catch(() => undefined);
-  const photos = shot ? [shot] : chosen.slice(0, maxPhotos);
-  const found = { purpose, photos, draft };
-  return hasContent(found) ? found : null;
+  let chosen =
+    chosenPhotos(saved) ?? (handedOver?.id === id ? handedOver.photos : null);
+  let noted: Promise<void> | undefined;
+  if (!chosen) {
+    const result = await ImagePicker.getPendingResultAsync().catch(() => null);
+    chosen = (result && "assets" in result && result.assets) || [];
+    handedOver = { id, photos: chosen };
+    // Kept with the record as well, in case the app closes, or storing fails,
+    // before all of it is somewhere else.
+    if (chosen.length)
+      noted = SecureStore.setItemAsync(
+        key,
+        JSON.stringify({ ...JSON.parse(saved), chosen }),
+      ).catch(() => {});
+  }
+  const shot =
+    chosen.length || !cameraOpenedAt(saved)
+      ? null
+      : await findCameraPhoto(id, draft);
+  const found: Interrupted = {
+    id,
+    purpose,
+    photos: shot?.photo ? [shot.photo] : chosen.slice(0, maxPhotos),
+    draft,
+    // Only a chat has the camera, and a place to ask.
+    ...(shot?.isUnclear && purpose.kind === "chat" && { retake: true as const }),
+  };
+  return { found: hasContent(found) ? found : null, noted };
 }
 
 /**
  * SDK 58 drops the camera's result when Android closes the app, so the call
  * above returns nothing. The photo itself is still where the camera wrote it.
+ *
+ * `isUnclear` if there are photos, but nothing says whose. That's so after an
+ * update from a version that didn't list what was there before.
  */
 async function findCameraPhoto(
-  openedAt: number | null,
-): Promise<Photo | undefined> {
-  if (!openedAt) return undefined;
-  const before = await earlierPhotos();
-  const files = pickedFiles()
-    .filter(({ uri }) => !before?.has(uri))
-    .map((file) => ({
+  id: string,
+  draft?: ChatDraft,
+): Promise<{ photo?: Photo; isUnclear?: boolean }> {
+  try {
+    const files = pickedFiles().map((file) => ({
       uri: file.uri,
       size: file.size,
       modifiedAt: file.lastModified ?? 0,
     }));
-  // Without the list, from an older version, there's only the time to go by.
-  const uri = newestSince(files, before ? 0 : openedAt)?.uri;
-  if (!uri) return undefined;
-  const { width, height } = await Image.loadAsync(uri);
-  return { uri, width, height };
+    const before = await earlierPhotos(id);
+    if (!before) {
+      const known = new Set(
+        [draft, ...(draft?.held ?? [])].flatMap((one) =>
+          (one?.photos ?? []).map(({ uri }) => uri),
+        ),
+      );
+      return {
+        isUnclear: files.some(({ uri, size }) => size > 0 && !known.has(uri)),
+      };
+    }
+    const uri = newestSince(
+      files.filter((file) => !before.has(file.uri)),
+      0,
+    )?.uri;
+    if (!uri) return {};
+    const { width, height } = await Image.loadAsync(uri);
+    return { photo: { uri, width, height } };
+  } catch {
+    return { isUnclear: true };
+  }
 }
 
-async function earlierPhotos() {
+/** Null if they weren't listed for this very choice. */
+async function earlierPhotos(id: string) {
   try {
-    const uris: unknown = JSON.parse(await beforeCameraFile().text());
-    return Array.isArray(uris) ? new Set<unknown>(uris) : null;
+    const { choice, uris } = JSON.parse(await beforeCameraFile().text());
+    return choice === id && Array.isArray(uris) ? new Set<unknown>(uris) : null;
   } catch {
     return null;
   }
