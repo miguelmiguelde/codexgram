@@ -1,6 +1,5 @@
-import { useComments } from "@/feed/Comments";
 import { SymbolView } from "expo-symbols";
-import { Image } from "expo-image";
+import { MemberPhoto } from "@/photos/MemberPhoto";
 import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import { PhotoGestures } from "@/feed/PhotoGestures";
@@ -8,16 +7,16 @@ import { LikeButton } from "@/feed/LikeButton";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { Profile } from "@/feed/profiles";
 import { Author } from "./Author";
-import type { Preview } from "./discovery";
+import type { Post } from "@/feed/posts";
 
 export function PhotoCard({
   item,
   onSelect,
 }: {
-  item: Preview;
+  item: Post;
   onSelect: (profile: Profile) => void;
 }) {
-  const { count } = useComments(item.id);
+  const count = item.comments;
   function openPost() {
     router.push({ pathname: "/post/[id]", params: { id: item.id } });
   }
@@ -32,8 +31,8 @@ export function PhotoCard({
           onOpen={openPost}
           style={StyleSheet.absoluteFill}
         >
-          <Image
-            source={item.photo}
+          <MemberPhoto
+            source={item.thumbnail}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
           />

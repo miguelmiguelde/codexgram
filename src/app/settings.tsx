@@ -13,6 +13,7 @@ export default function SettingsScreen() {
     setBusy(true);
     try {
       await signOut();
+      // ConvexSession clears what they leave on this phone.
     } catch {
       Alert.alert("Couldn’t sign out", "Check your connection and try again.");
       setBusy(false);

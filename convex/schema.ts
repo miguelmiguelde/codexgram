@@ -1,0 +1,146 @@
+import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+
+export const mediaPurpose = v.union(
+  v.literal("post"),
+  v.literal("avatar"),
+  v.literal("message"),
+);
+
+export default defineSchema({
+  profiles: defineTable({
+    // Clerk identity. Never returned to clients.
+    tokenIdentifier: v.string(),
+    username: v.string(),
+    // Lowercase copy that enforces case-insensitive uniqueness.
+    usernameKey: v.string(),
+    displayName: v.string(),
+    bio: v.string(),
+    searchText: v.string(),
+    // The picture from the sign-in provider, used until one is uploaded.
+    providerAvatar: v.optional(v.string()),
+    avatarMediaId: v.optional(v.id("media")),
+    followerCount: v.number(),
+    followingCount: v.number(),
+    postCount: v.number(),
+  })
+    .index("by_token", ["tokenIdentifier"])
+    .index("by_username", ["usernameKey"])
+    .searchIndex("search_people", { searchField: "searchText" }),
+
+  follows: defineTable({
+    followerId: v.id("profiles"),
+    followingId: v.id("profiles"),
+  })
+    .index("by_pair", ["followerId", "followingId"])
+    .index("by_follower", ["followerId"]),
+
+  media: defineTable({
+    ownerId: v.id("profiles"),
+    purpose: mediaPurpose,
+    // pending: upload authorized. ready: Cloudinary confirmed the file.
+    // attached: used by a post, profile or message.
+    status: v.union(
+      v.literal("pending"),
+      v.literal("ready"),
+      v.literal("attached"),
+    ),
+    width: v.optional(v.number()),
+    height: v.optional(v.number()),
+    version: v.optional(v.number()),
+  }),
+
+  // The tables from here to `posts` hold upload and cleanup state. They are
+  // separate, rather than fields on `media`, so that the previous backend's
+  // schema still accepts every stored document if it has to be redeployed.
+
+  /** One authorized upload, until its photo is used or removed. */
+  uploads: defineTable({
+    mediaId: v.id("media"),
+    // Chat photos can only be sent to the person they were authorized for.
+    recipientId: v.optional(v.id("profiles")),
+    // Failed checks with Cloudinary, and when the next one is allowed.
+    attempts: v.number(),
+    nextCheckAt: v.number(),
+    // While in the future, a check is already running.
+    checkingUntil: v.number(),
+  }).index("by_media", ["mediaId"]),
+
+  /**
+   * Photos given a new address, which ends links copied before the move. The
+   * row is written first, so a move that's cut short is never forgotten.
+   */
+  mediaMoves: defineTable({
+    mediaId: v.id("media"),
+    // Unset until the move is confirmed. The file can be at either address.
+    movedAt: v.optional(v.number()),
+  }).index("by_media", ["mediaId"]),
+
+  /** Files Cloudinary still has to delete. A row goes once it confirms. */
+  mediaDeletions: defineTable({
+    publicId: v.string(),
+    attempts: v.number(),
+    // The hourly sweep picks up rows whose own retry never ran.
+    overdueAt: v.number(),
+    lastError: v.optional(v.string()),
+  })
+    .index("by_public_id", ["publicId"])
+    .index("by_overdue", ["overdueAt"]),
+
+  /** Set after Cloudinary reports that the hourly quota is used up. */
+  providerPauses: defineTable({ until: v.number() }),
+
+  posts: defineTable({
+    authorId: v.id("profiles"),
+    mediaId: v.id("media"),
+    caption: v.string(),
+    likeCount: v.number(),
+    commentCount: v.number(),
+  })
+    .index("by_author", ["authorId"])
+    .index("by_media", ["mediaId"]),
+
+  likes: defineTable({
+    postId: v.id("posts"),
+    profileId: v.id("profiles"),
+  }).index("by_post_and_profile", ["postId", "profileId"]),
+
+  comments: defineTable({
+    postId: v.id("posts"),
+    authorId: v.id("profiles"),
+    // Empty once deleted. The row stays only while it still has replies.
+    text: v.string(),
+    parentId: v.optional(v.id("comments")),
+  })
+    .index("by_post", ["postId"])
+    .index("by_thread", ["postId", "parentId"])
+    .index("by_parent", ["parentId"]),
+
+  // Shared by exactly two members, each with their own row below.
+  conversations: defineTable({}),
+
+  conversationMembers: defineTable({
+    conversationId: v.id("conversations"),
+    profileId: v.id("profiles"),
+    otherId: v.id("profiles"),
+    lastMessageId: v.id("messages"),
+    lastMessageAt: v.number(),
+    // Private to this member.
+    unread: v.number(),
+  })
+    .index("by_pair", ["profileId", "otherId"])
+    .index("by_recent", ["profileId", "lastMessageAt"])
+    .index("by_unread", ["profileId", "unread"])
+    .index("by_conversation", ["conversationId", "profileId"]),
+
+  messages: defineTable({
+    conversationId: v.id("conversations"),
+    senderId: v.id("profiles"),
+    // The caption when there is a photo, and then it may be empty.
+    text: v.string(),
+    mediaId: v.optional(v.id("media")),
+    clientId: v.string(),
+  })
+    .index("by_conversation", ["conversationId"])
+    .index("by_sender_and_client", ["senderId", "clientId"]),
+});

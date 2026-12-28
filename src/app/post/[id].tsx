@@ -1,78 +1,61 @@
-import type { Tile } from "@/account/gallery";
 import { PostPhoto } from "@/feed/PostPhoto";
-import { previews } from "@/explore/discovery";
+import { showError } from "@/show-error";
+import type { Post } from "@/feed/posts";
+import { timeAgo, useNow } from "@/feed/time-ago";
 import { CommentComposer, type ComposerHandle } from "@/feed/CommentComposer";
 import { CommentMenu, CommentRow } from "@/feed/CommentRow";
 import { type Comment, useComments } from "@/feed/Comments";
+import { CommentThread, EarlierButton } from "@/feed/CommentThread";
 import { useFeedSession } from "@/feed/FeedSession";
+import { ProfilePager } from "@/feed/ProfilePager";
+import { routeId } from "@/route-id";
 import { LikeButton } from "@/feed/LikeButton";
-import { usePostLike } from "@/feed/Likes";
 import { Avatar } from "@/feed/ProfileRow";
-import { ProfileSheet } from "@/feed/ProfileSheet";
-import type { Profile } from "@/feed/profiles";
+import { openProfile } from "@/feed/open-profile";
+import { useQuery } from "convex/react";
 import { Image } from "expo-image";
-import { router, useIsFocused, useLocalSearchParams } from "expo-router";
+import { router, useLocalSearchParams, type Href } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
-  FlatList,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
-  useWindowDimensions,
   StyleSheet,
   Text,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
+import { api } from "../../../convex/_generated/api";
 
+/** With `source`, an author's ID, the author's other posts are a swipe away. */
 export default function PostDetail() {
-  const { id, section, source } = useLocalSearchParams<{
-    source?: string;
-    id: string;
-    section?: string;
-  }>();
-  const { tiles } = useFeedSession().account;
-  // A stale profile link must not fall back to a different tile.
-  if (source === "profile" && tiles.some((tile) => tile.id === id))
-    return <ProfilePager selectedId={id} />;
-  return <PostPage id={id} section={section} />;
-}
-
-function ProfilePager({ selectedId }: { selectedId: string }) {
-  const { tiles } = useFeedSession().account;
-  const { width } = useWindowDimensions();
-  const focused = useIsFocused();
-  const [index, setIndex] = useState(() =>
-    tiles.findIndex((tile) => tile.id === selectedId),
-  );
-
+  const params = useLocalSearchParams();
+  const id = routeId(params.id);
+  const source = routeId(params.source);
+  const { me, tiles } = useFeedSession();
+  if (!id || !source)
+    return <PostPage id={id} section={params.section} fallback="/explore" />;
+  const fallback =
+    source === me?.id
+      ? "/account"
+      : ({ pathname: "/profile/[id]", params: { id: source } } as const);
   return (
-    <FlatList
-      key={width}
-      testID="profile-pager"
-      data={tiles}
-      horizontal
-      pagingEnabled
-      directionalLockEnabled
-      bounces={false}
-      showsHorizontalScrollIndicator={false}
-      scrollEnabled={focused}
-      keyboardDismissMode="on-drag"
-      keyboardShouldPersistTaps="handled"
-      initialScrollIndex={index}
-      initialNumToRender={1}
-      windowSize={3}
-      getItemLayout={(_, i) => ({ length: width, offset: i * width, index: i })}
-      keyExtractor={(tile) => tile.id}
-      onMomentumScrollEnd={({ nativeEvent }) =>
-        setIndex(Math.round(nativeEvent.contentOffset.x / width))
-      }
-      renderItem={({ item }) => (
-        <View style={{ width }}>
-          <PostPage id={item.id} tile={item} />
-        </View>
+    <ProfilePager
+      authorId={source}
+      id={id}
+      renderPost={(postId, post) => (
+        <PostPage
+          id={postId}
+          // The member's own posts are usually loaded before the pager.
+          initial={post ?? tiles.results.find((tile) => tile.id === postId)}
+          fallback={fallback}
+        />
       )}
     />
   );
@@ -81,22 +64,22 @@ function ProfilePager({ selectedId }: { selectedId: string }) {
 function PostPage({
   id,
   section,
-  tile,
+  initial,
+  fallback,
 }: {
-  id: string;
-  section?: string;
-  tile?: Tile;
+  /** Null when the link has no usable ID. */
+  id: string | null;
+  section?: string | string[];
+  initial?: Post;
+  /** Where Back leads when the post was opened from a link. */
+  fallback: Href;
 }) {
-  const { posts, viewer } = useFeedSession();
-  const local = posts.find((item) => item.id === id);
-  const own = tile ?? local;
-  // Sample posts keep their author on every screen, including the profile pager.
-  const post =
-    previews.find((item) => item.id === id) ??
-    (own && { ...own, author: viewer });
+  const { viewer } = useFeedSession();
+  const live = useQuery(api.posts.get, id ? { id } : "skip");
+  // The pager already has the post, so it can show before the query answers.
+  const post = !id ? null : live === undefined ? initial : live;
   const [menu, setMenu] = useState<{ row: Comment; y: number }>();
-  const [profile, setProfile] = useState<Profile | null>(null);
-  const { rows, count, add, edit, remove } = useComments(id);
+  const { loading, threads, loadEarlier, add, edit, remove } = useComments(id);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const composer = useRef<ComposerHandle>(null);
   const start = useRef(0);
@@ -105,17 +88,19 @@ function PostPage({
   const positions = useRef(new Map<string, number>());
   const jump = useRef(section === "comments");
   const reveal = useRef<string | null>(null);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow();
+  const insets = useSafeAreaInsets();
   function showComments(animated = true) {
     scroll.current?.scrollTo({ y: start.current, animated });
   }
+  function showRow(y: number) {
+    scroll.current?.scrollTo({ y: start.current + y - 55 });
+  }
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior="padding"
+      // Android keeps the safe area's bottom inset while the keyboard is open.
+      keyboardVerticalOffset={Platform.OS === "android" ? -insets.bottom : 0}
       style={styles.page}
     >
       <SafeAreaView style={styles.page}>
@@ -128,7 +113,7 @@ function PostPage({
             onPress={() =>
               router.canGoBack()
                 ? router.back()
-                : router.replace(tile ? "/account" : "/explore")
+                : router.replace(fallback)
             }
           >
             <SymbolView
@@ -190,23 +175,27 @@ function PostPage({
                 accessibilityRole="button"
                 testID="post-author"
                 style={styles.author}
-                onPress={() => setProfile(post.author)}
+                onPress={() => openProfile(post.author)}
               >
                 <Avatar profile={post.author} size={46} />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.name}>{post.author.username}</Text>
-                  {local && <Text style={styles.meta}>{local.time}</Text>}
+                  <Text style={styles.meta}>{timeAgo(post.createdAt, now)}</Text>
                 </View>
               </Pressable>
               <PostPhoto post={post} />
               <PostActions post={post} onComments={() => showComments()} />
-              <Text style={styles.caption}>
-                <Text style={{ fontWeight: "700" }}>
-                  {post.author.username}{" "}
+              {!!post.caption && (
+                <Text style={styles.caption}>
+                  <Text
+                    style={{ fontWeight: "700" }}
+                    onPress={() => openProfile(post.author)}
+                  >
+                    {post.author.username}{" "}
+                  </Text>
+                  {post.caption}
                 </Text>
-                {post.caption}
-                {id === "mountains" ? " 🏔️" : ""}
-              </Text>
+              )}
               <View
                 onLayout={({ nativeEvent }) => {
                   start.current = nativeEvent.layout.y;
@@ -222,45 +211,66 @@ function PostPage({
                     Comments
                   </Text>
                   <Text testID="comment-count" style={styles.count}>
-                    {count}
+                    {post.comments}
                   </Text>
                 </View>
-                {!count && <Text style={styles.meta}>No comments yet.</Text>}
-                {rows.map((row) => (
+                {!threads.length && !loading && !loadEarlier && (
+                  <Text style={styles.meta}>No comments yet.</Text>
+                )}
+                {loadEarlier && (
+                  <EarlierButton
+                    testID="earlier-comments"
+                    label="View earlier comments"
+                    onPress={loadEarlier}
+                  />
+                )}
+                {threads.map((thread) => (
+                  <CommentThread
+                    key={thread.id}
+                    thread={thread}
+                    renderRow={(row) => (
                   <View
                     key={row.id}
                     onLayout={({ nativeEvent }) => {
                       positions.current.set(row.id, nativeEvent.layout.y);
                       if (reveal.current === row.id) {
                         reveal.current = null;
-                        scroll.current?.scrollTo({
-                          y: start.current + nativeEvent.layout.y - 55,
-                        });
+                        showRow(nativeEvent.layout.y);
                       }
                     }}
                   >
                     <CommentRow
                       row={row}
                       now={now}
-                      viewer={viewer}
                       onReply={() =>
                         composer.current?.start({ type: "reply", row })
                       }
                       onOptions={(y) => setMenu({ row, y })}
                     />
                   </View>
+                    )}
+                  />
                 ))}
               </View>
             </ScrollView>
             <CommentComposer
               viewer={viewer}
               ref={composer}
-              onSend={(text, mode) => {
-                if (mode?.type === "edit") edit(mode.row.id, text);
-                else reveal.current = add(text, mode?.row);
+              onSend={async (text, mode) => {
+                if (mode?.type === "edit") {
+                  await edit(mode.row, text);
+                  return;
+                }
+                const added = await add(post, text, mode?.row);
+                // The new row may have been laid out before this resolved.
+                const y = positions.current.get(added);
+                if (y === undefined) reveal.current = added;
+                else showRow(y);
               }}
             />
           </>
+        ) : post === undefined ? (
+          <ActivityIndicator color="#4935ff" style={{ flex: 1 }} />
         ) : (
           <Text style={styles.content}>This post is unavailable.</Text>
         )}
@@ -274,12 +284,11 @@ function PostPage({
             }
             onDelete={() => {
               composer.current?.cancelIfTarget(menu.row.id);
-              remove(menu.row.id);
+              remove(menu.row).catch((error) =>
+                showError("Couldn’t delete your comment", error),
+              );
             }}
           />
-        )}
-        {profile && (
-          <ProfileSheet profile={profile} onClose={() => setProfile(null)} />
         )}
       </SafeAreaView>
     </KeyboardAvoidingView>
@@ -290,10 +299,10 @@ function PostActions({
   post,
   onComments,
 }: {
-  post: { id: string; likes: number };
+  post: Post;
   onComments: () => void;
 }) {
-  const { likes } = usePostLike(post);
+  const { comments } = post;
   return (
     <View style={styles.actions}>
       <LikeButton post={post} />
@@ -301,17 +310,19 @@ function PostActions({
         testID="detail-comments"
         accessibilityLabel="Comments"
         accessibilityRole="button"
+        accessibilityValue={{
+          text: `${comments} ${comments === 1 ? "comment" : "comments"}`,
+        }}
         hitSlop={8}
         onPress={onComments}
+        style={styles.commentAction}
       >
         <Image
           source={require("../../../assets/images/home/comment.png")}
           style={{ width: 26, height: 24 }}
         />
+        <Text style={styles.actionCount}>{comments}</Text>
       </Pressable>
-      <Text style={styles.likes}>
-        {likes} {likes === 1 ? "like" : "likes"}
-      </Text>
     </View>
   );
 }
@@ -341,17 +352,21 @@ const styles = StyleSheet.create({
   actions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 16,
+    gap: 26,
     paddingHorizontal: 7,
     height: 50,
   },
-  likes: {
-    paddingLeft: 15,
-    borderLeftWidth: 1,
-    borderColor: "#cccfd9",
+  commentAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: 44,
+  },
+  actionCount: {
     fontWeight: "700",
     fontSize: 17,
     color: "#15141e",
+    fontVariant: ["tabular-nums"],
   },
   caption: {
     fontSize: 16,

@@ -1,9 +1,9 @@
-import { Image } from "expo-image";
+import { MemberPhoto } from "@/photos/MemberPhoto";
 import { LinearGradient } from "expo-linear-gradient";
 import { SymbolView } from "expo-symbols";
 import { useState } from "react";
 import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
-import type { Profile } from "./profiles";
+import type { Person, Profile } from "./profiles";
 
 const rings = [
   ["#6155ff", "#36c5ee"],
@@ -13,10 +13,12 @@ const rings = [
   ["#4975ff", "#44d7ae"],
 ] as const;
 
-export function Avatar({ profile, size }: { profile: Profile; size: number }) {
-  const [failed, setFailed] = useState(false);
+export function Avatar({ profile, size }: { profile: Person; size: number }) {
+  // Which picture failed, so that a new one is still tried.
+  const [failed, setFailed] = useState<Person["avatar"]>();
   const shape = { width: size, height: size, borderRadius: size / 2 };
-  if (!profile.avatar || failed) {
+  const { avatar } = profile;
+  if (!avatar || failed === avatar) {
     return (
       <View style={[shape, styles.initial]}>
         <Text
@@ -28,11 +30,11 @@ export function Avatar({ profile, size }: { profile: Profile; size: number }) {
     );
   }
   return (
-    <Image
-      source={profile.avatar}
+    <MemberPhoto
+      source={avatar}
       style={shape}
       contentFit="cover"
-      onError={() => setFailed(true)}
+      onError={() => setFailed(avatar)}
     />
   );
 }
@@ -40,14 +42,16 @@ export function Avatar({ profile, size }: { profile: Profile; size: number }) {
 type Props = {
   profiles: readonly Profile[];
   onSelect: (profile: Profile) => void;
+  onEndReached: () => void;
 };
 
-export function ProfileRow({ profiles, onSelect }: Props) {
+export function ProfileRow({ profiles, onSelect, onEndReached }: Props) {
   return (
     <FlatList
       horizontal
       testID="following-row"
       data={profiles}
+      onEndReached={onEndReached}
       keyExtractor={(profile) => profile.id}
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={styles.content}

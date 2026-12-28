@@ -1,43 +1,36 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { usePendingFlags } from "@/use-pending-flags";
+import { useMutation } from "convex/react";
+import { createContext, useContext, type ReactNode } from "react";
+import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
+import type { Post } from "./posts";
 
-type LikeState = { liked: boolean; likes: number };
-export type Likeable = { id: string; likes: number; liked?: boolean };
+export type Likeable = Pick<Post, "id" | "likes" | "liked">;
 
-function useSessionLikes() {
-  const [changes, setChanges] = useState(new Map<string, LikeState>());
-
-  function update(post: Likeable, action: "toggle" | "like") {
-    setChanges((current) => {
-      const { liked, likes } = current.get(post.id) ?? post;
-      if (action === "like" && liked) return current;
-      const next = new Map(current);
-      next.set(post.id, { liked: !liked, likes: likes + (liked ? -1 : 1) });
-      return next;
-    });
-  }
-
-  return { changes, update };
-}
-
-const LikesContext = createContext<ReturnType<typeof useSessionLikes> | null>(
+const LikesContext = createContext<ReturnType<typeof usePendingFlags> | null>(
   null,
 );
 
 export function LikesProvider({ children }: { children: ReactNode }) {
-  const value = useSessionLikes();
+  const save = useMutation(api.likes.set);
+  const value = usePendingFlags("Couldn’t update your like", (id, liked) =>
+    save({ postId: id as Id<"posts">, liked }),
+  );
   return (
     <LikesContext.Provider value={value}>{children}</LikesContext.Provider>
   );
 }
 
 export function usePostLike(post: Likeable) {
-  const session = useContext(LikesContext);
-  if (!session) throw new Error("Missing LikesProvider");
-  const { liked = false, likes } = session.changes.get(post.id) ?? post;
+  const likes = useContext(LikesContext);
+  if (!likes) throw new Error("Missing LikesProvider");
+  const liked = likes.pending.get(post.id) ?? post.liked;
   return {
     liked,
-    likes,
-    like: () => session.update(post, "like"),
-    toggleLike: () => session.update(post, "toggle"),
+    likes: post.likes + Number(liked) - Number(post.liked),
+    like: () => {
+      if (!liked) likes.set(post.id, true);
+    },
+    toggleLike: () => likes.set(post.id, !liked),
   };
 }

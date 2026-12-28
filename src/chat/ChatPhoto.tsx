@@ -1,0 +1,98 @@
+import { Image } from "expo-image";
+import { SymbolView } from "expo-symbols";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useMemberPhoto } from "@/photos/MemberPhoto";
+
+export type BubblePhoto = {
+  ratio: number;
+  /** The file on this phone, for a photo sent from it. */
+  uri?: string;
+  /** Called when that file can't be shown any more. */
+  onMissing?: () => void;
+  /** The delivered message to load the photo from. */
+  messageId?: string;
+  /** Set while uploading. */
+  progress?: number;
+};
+
+type Props = {
+  photo: BubblePhoto;
+  width: number;
+  accessibilityLabel: string;
+  onPress: () => void;
+};
+
+/** A photo inside a chat bubble. */
+export function ChatPhoto({
+  photo,
+  width,
+  accessibilityLabel,
+  onPress,
+}: Props) {
+  const { ratio, uri, onMissing, messageId, progress } = photo;
+  const remote = useMemberPhoto(
+    uri || !messageId ? undefined : `/chat-photos/${messageId}/thumbnail`,
+  );
+  return (
+    <Pressable
+      testID={`chat-photo-${messageId ?? "sending"}`}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={remote.failed ? remote.retry : onPress}
+      // Very tall and very wide photos are cropped here, not full screen.
+      style={{ width, height: width / Math.min(Math.max(ratio, 0.7), 1.8) }}
+    >
+      {!remote.failed && (
+        <Image
+          source={uri ?? remote.source}
+          onError={uri ? onMissing : remote.onError}
+          // Phones ignore the response's no-store, so never on disk.
+          cachePolicy="memory"
+          transition={uri ? 0 : 120}
+          style={StyleSheet.absoluteFill}
+        />
+      )}
+      {remote.failed && (
+        <View style={styles.overlay}>
+          <SymbolView
+            name={{
+              ios: "arrow.clockwise",
+              android: "refresh",
+              web: "refresh",
+            }}
+            size={24}
+            tintColor="#585b70"
+          />
+          <Text style={styles.failed}>Tap to load photo</Text>
+        </View>
+      )}
+      {progress !== undefined && (
+        <View style={[styles.overlay, styles.dim]}>
+          <View testID="photo-progress" style={styles.track}>
+            <View style={[styles.bar, { width: `${progress * 100}%` }]} />
+          </View>
+        </View>
+      )}
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  overlay: {
+    ...StyleSheet.absoluteFill,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: "#dedfe9",
+  },
+  dim: { backgroundColor: "#0006" },
+  failed: { fontSize: 14, color: "#585b70" },
+  track: {
+    width: "60%",
+    height: 5,
+    borderRadius: 3,
+    overflow: "hidden",
+    backgroundColor: "#fff6",
+  },
+  bar: { height: 5, backgroundColor: "white" },
+});
