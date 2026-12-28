@@ -698,8 +698,9 @@ describe("long lists", () => {
 
   // convex-test has no indexes: each lookup goes through the whole table. With
   // 1,000 follows that's up to 3,000 times for one page, so loading every page
-  // took over 30 seconds on CI. Showing that nothing is missing needs every page
-  // but few follows, and the limits need many follows but few pages.
+  // of 600 new posts took over 30 seconds on CI. So these load every page with
+  // few lookups, the next test does with 1,000 follows but fewer posts, and the
+  // one after it checks the limits on the pages that need the most lookups.
   test.each([
     [10, 600],
     // One more than can be merged, which takes few lookups.
@@ -714,6 +715,24 @@ describe("long lists", () => {
     },
     30_000,
   );
+
+  // The most follows that are merged, with every page loaded. Few enough posts to
+  // stay fast, but enough that the live page has to be split more than once.
+  test("with 1,000 follows, all 220 posts of a live page and the whole feed are there once, in order", async () => {
+    const { ana, live, expected } = await livePage(1000, 200);
+    const load = likeTheApp(ana);
+    expect(await load(live)).toEqual(expected(220));
+    // The page itself, and two more for each of at least two splits.
+    expect(load.requests).toBeGreaterThanOrEqual(5);
+
+    // Scrolling from the top to the very end, which has 10 older posts.
+    const { rows, pages } = await all(
+      (opts) => ana.as.query(api.posts.feed, opts),
+      50,
+    );
+    expect(rows.map(({ caption }) => caption)).toEqual(expected(230));
+    expect(pages).toBeGreaterThanOrEqual(5);
+  }, 30_000);
 
   test("with 1,000 follows, a live page that grew by 600 stays within Convex's limits", async () => {
     const { ana, live, expected } = await livePage(1000, 600);
