@@ -646,63 +646,137 @@ describe("long lists", () => {
     }
   });
 
-  // At most as many as can be merged, and one more than that.
+  /**
+   * A page on a phone that showed 20 posts, after `more` came in. Convex's
+   * limits apply, also to seeding, which is why that's done in batches.
+   */
+  async function livePage(count: number, more: number) {
+    const { t, join, seedProfiles, seedFollows } = backend({
+      transactionLimits: true,
+    });
+    const ana = await join("ana");
+    const others: Id<"profiles">[] = [];
+    for (let i = 0; i < count; i += 250)
+      others.push(...(await seedProfiles(Math.min(250, count - i), `p${i}_`)));
+    await seedFollows(others.map((id) => [ana.id, id]));
+    let posted = 0;
+    /** Each by someone else, which costs the most to show. */
+    const seedPosts = (number: number) =>
+      t.run(async (ctx) => {
+        for (let i = 0; i < number; i++) {
+          const authorId = others[posted % count];
+          const mediaId = await ctx.db.insert("media", {
+            ownerId: authorId,
+            purpose: "post",
+            status: "attached",
+          });
+          await ctx.db.insert("posts", {
+            authorId,
+            mediaId,
+            caption: String(posted++),
+            likeCount: 0,
+            commentCount: 0,
+          });
+        }
+      });
+    await seedPosts(30);
+    const newest = await ana.as.query(api.posts.feed, page(10));
+    // The second page, with everyone's posts between two cursors.
+    const { continueCursor } = await ana.as.query(
+      api.posts.feed,
+      page(10, newest.continueCursor),
+    );
+    for (let i = 0; i < more; i += 100) await seedPosts(100);
+    return {
+      ana,
+      live: { numItems: 10, cursor: null, endCursor: continueCursor },
+      /** The captions of the newest posts, after skipping some. */
+      expected: (length: number, skip = 0) =>
+        Array.from({ length }, (_, i) => String(more + 29 - skip - i)),
+    };
+  }
+
+  // convex-test has no indexes: each lookup goes through the whole table. With
+  // 1,000 follows that's up to 3,000 times for one page, so loading every page
+  // of 600 new posts took over 30 seconds on CI. So these load every page with
+  // few lookups, the next test does with 1,000 follows but fewer posts, and the
+  // one after it checks the limits on the pages that need the most lookups.
   test.each([
-    [1000, 600],
+    [10, 600],
+    // One more than can be merged, which takes few lookups.
     [1001, 1000],
   ])(
-    "with %i follows, a live page that grew by %i stays within Convex's limits",
+    "with %i follows, a live page that grew by %i has every post once, in order",
     async (count, more) => {
-      const { t, join, seedProfiles, seedFollows } = backend({
-        transactionLimits: true,
-      });
-      const ana = await join("ana");
-      const others: Id<"profiles">[] = [];
-      for (let i = 0; i < count; i += 250)
-        others.push(...(await seedProfiles(Math.min(250, count - i), `p${i}_`)));
-      await seedFollows(others.map((id) => [ana.id, id]));
-      let posted = 0;
-      /** Each by someone else, which costs the most to show. */
-      const seedPosts = (number: number) =>
-        t.run(async (ctx) => {
-          for (let i = 0; i < number; i++) {
-            const authorId = others[posted % count];
-            const mediaId = await ctx.db.insert("media", {
-              ownerId: authorId,
-              purpose: "post",
-              status: "attached",
-            });
-            await ctx.db.insert("posts", {
-              authorId,
-              mediaId,
-              caption: String(posted++),
-              likeCount: 0,
-              commentCount: 0,
-            });
-          }
-        });
-      await seedPosts(30);
+      const { ana, live, expected } = await livePage(count, more);
       const load = likeTheApp(ana);
-      const newest = await ana.as.query(api.posts.feed, page(10));
-      // The second page, with everyone's posts between two cursors.
-      const { continueCursor } = await ana.as.query(
-        api.posts.feed,
-        page(10, newest.continueCursor),
-      );
-      for (let i = 0; i < more; i += 100) await seedPosts(100);
-      const captions = await load({
-        numItems: 10,
-        cursor: null,
-        endCursor: continueCursor,
-      });
-      // All that were there and all that came since, each once and in order.
-      expect(captions).toEqual(
-        Array.from({ length: more + 20 }, (_, i) => String(more + 29 - i)),
-      );
+      expect(await load(live)).toEqual(expected(more + 20));
       expect(await load({ numItems: 1000, cursor: null })).not.toEqual([]);
     },
     30_000,
   );
+
+  // The most follows that are merged, with every page loaded. Few enough posts to
+  // stay fast, but enough that the live page has to be split more than once.
+  test("with 1,000 follows, all 220 posts of a live page and the whole feed are there once, in order", async () => {
+    const { ana, live, expected } = await livePage(1000, 200);
+    const load = likeTheApp(ana);
+    expect(await load(live)).toEqual(expected(220));
+    // The page itself, and two more for each of at least two splits.
+    expect(load.requests).toBeGreaterThanOrEqual(5);
+
+    // Scrolling from the top to the very end, which has 10 older posts.
+    const { rows, pages } = await all(
+      (opts) => ana.as.query(api.posts.feed, opts),
+      50,
+    );
+    expect(rows.map(({ caption }) => caption)).toEqual(expected(230));
+    expect(pages).toBeGreaterThanOrEqual(5);
+  }, 30_000);
+
+  test("with 1,000 follows, a live page that grew by 600 stays within Convex's limits", async () => {
+    const { ana, live, expected } = await livePage(1000, 600);
+    const feed = async (paginationOpts: {
+      numItems: number;
+      cursor: string | null;
+      endCursor?: string;
+    }) => {
+      const result = await ana.as.query(api.posts.feed, { paginationOpts });
+      const { pageStatus, splitCursor } = result as {
+        pageStatus?: string;
+        splitCursor?: string;
+      };
+      return {
+        captions: result.page.map(({ caption }) => caption),
+        status: pageStatus,
+        split: splitCursor,
+        end: result.continueCursor,
+      };
+    };
+    // Too long for one page, so it's cut off and has to be split.
+    const whole = await feed(live);
+    expect(whole).toMatchObject({
+      captions: expected(100),
+      status: "SplitRequired",
+      end: live.endCursor,
+    });
+    const split = whole.split!;
+    // The two halves the app loads instead. The second has both a start and an
+    // end, which takes the most lookups, and is itself still too long. Loading
+    // the rest only repeats this with fewer posts.
+    const newer = await feed({ ...live, endCursor: split });
+    expect(newer.captions).toEqual(expected(50));
+    expect(newer.status).not.toBe("SplitRequired");
+    const older = await feed({ ...live, cursor: split });
+    expect(older).toMatchObject({
+      captions: expected(100, 50),
+      status: "SplitRequired",
+      end: live.endCursor,
+    });
+    // However many the phone asks for.
+    const most = await feed({ numItems: 1000, cursor: null });
+    expect(most.captions).toEqual(expected(100));
+  }, 30_000);
 
   test("the follow limit is enforced and explained, and unfollowing still works", async () => {
     const { t, join } = backend();
