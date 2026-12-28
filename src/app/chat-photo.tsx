@@ -2,8 +2,10 @@ import { useOutbox } from "@/chat/Outbox";
 import { PhotoViewer } from "@/feed/PhotoViewer";
 import { useMemberPhoto } from "@/photos/MemberPhoto";
 import { routeId } from "@/route-id";
+import { useQuery } from "convex/react";
 import { useLocalSearchParams } from "expo-router";
 import { useEffect } from "react";
+import { api } from "../../convex/_generated/api";
 
 /** `message` once it's delivered, `client` for one sent from this phone. */
 export default function ChatPhotoViewer() {
@@ -16,6 +18,10 @@ export default function ChatPhotoViewer() {
   const message = routeId(params.message) ?? routeId(delivered[client]);
   // Without its file, it can be shown as soon as it arrives.
   const sending = items.some((item) => item.clientId === client && !item.error);
+  // Either member can delete it while it's open, and this phone has a copy.
+  const deleted =
+    useQuery(api.messages.hasPhoto, message ? { messageId: message } : "skip") ===
+    false;
   const local: string | undefined = sentPhotos[client];
   const remote = useMemberPhoto(
     local || !message ? undefined : `/chat-photos/${message}/full`,
@@ -25,7 +31,7 @@ export default function ChatPhotoViewer() {
     <PhotoViewer
       fallback="/messages"
       photo={
-        remote.failed || (!local && !message && !sending)
+        deleted || remote.failed || (!local && !message && !sending)
           ? null
           : source
             ? {

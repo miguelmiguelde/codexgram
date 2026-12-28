@@ -8,7 +8,7 @@ export default defineConfig({
         test: {
           name: "backend",
           environment: "edge-runtime",
-          include: ["convex/**/*.test.ts", "tests/backend.test.ts"],
+          include: ["convex/**/*.test.ts", "tests/*.test.ts"],
           env: {
             CLERK_JWT_ISSUER_DOMAIN: "https://test.clerk.accounts.dev",
             CLOUDINARY_CLOUD_NAME: "demo",

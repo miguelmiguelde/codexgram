@@ -9,7 +9,10 @@ import { useNow } from "@/feed/time-ago";
 import { pickPhoto, takePhoto, type Photo } from "@/photos/picker";
 import { routeId } from "@/route-id";
 import { useSessionState } from "@/session/ConvexSession";
+import { showError } from "@/show-error";
+import { useLoadOnDemand } from "@/use-load-until";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { Image } from "expo-image";
 import { router, useIsFocused, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -38,6 +41,8 @@ import type { Id } from "../../../convex/_generated/dataModel";
 /** A message in the list, with its ID once delivered. */
 type Row = BubbleMessage & { id?: Id<"messages"> };
 
+type Delivered = FunctionReturnType<typeof api.messages.list>["page"][number];
+
 /** `id` is the other member's profile. */
 export default function ChatScreen() {
   const id = routeId(useLocalSearchParams().id);
@@ -57,7 +62,14 @@ function Chat({ id }: { id: string | null }) {
     id ? { profileId: id } : "skip",
     { initialNumItems: 30 },
   );
+  // Pages leave out deleted messages, so a page may hold few of them or none.
+  const loadOlder = useLoadOnDemand(history, history.results.length, {
+    atLeast: 15,
+    count: 30,
+  });
   const { items, sentPhotos, send, retry, discard, forgetPhoto } = useOutbox();
+  useForgetDeleted(history, forgetPhoto);
+  const remove = useMutation(api.messages.remove);
   const { width } = useWindowDimensions();
   const s = Math.max(0.87, Math.min(width / 426, 1.12));
   const now = useNow();
@@ -102,6 +114,43 @@ function Chat({ id }: { id: string | null }) {
     ]);
   }
 
+  function showDelete({ id, outgoing }: { id: Id<"messages">; outgoing: boolean }) {
+    const removeFor = (scope: "me" | "everyone") => () =>
+      void remove({ id, scope }).catch((error) =>
+        showError("Couldn’t delete the message", error),
+      );
+    Alert.alert(
+      "Delete message?",
+      undefined,
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Delete for me", style: "destructive", onPress: removeFor("me") },
+        ...(outgoing
+          ? [
+              {
+                text: "Delete for everyone",
+                style: "destructive" as const,
+                onPress: () =>
+                  Alert.alert(
+                    "Delete for everyone?",
+                    "It disappears from both sides of this chat. This can’t be undone.",
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: "Delete",
+                        style: "destructive",
+                        onPress: removeFor("everyone"),
+                      },
+                    ],
+                  ),
+              },
+            ]
+          : []),
+      ],
+      { cancelable: true },
+    );
+  }
+
   // Newest first keeps the last bubble anchored above the keyboard.
   const messages = mergeMessages<Row>(
     items
@@ -137,6 +186,7 @@ function Chat({ id }: { id: string | null }) {
         onMissing: () => row.clientId && forgetPhoto(row.clientId),
       },
       onOpenPhoto: () => openPhoto({ message: row.id, client: row.clientId }),
+      onLongPress: () => showDelete(row),
     })),
   );
 
@@ -242,9 +292,7 @@ function Chat({ id }: { id: string | null }) {
               )}
               onViewableItemsChanged={onViewable}
               viewabilityConfig={viewability}
-              onEndReached={() => {
-                if (history.status === "CanLoadMore") history.loadMore(30);
-              }}
+              onEndReached={loadOlder}
               // New messages don't move someone who scrolled up to read.
               maintainVisibleContentPosition={{
                 minIndexForVisible: 0,
@@ -424,6 +472,28 @@ function openPhoto(params: { message?: string; client?: string }) {
   Keyboard.dismiss();
   // `navigate`, so a double tap opens it once.
   router.navigate({ pathname: "/chat-photo", params });
+}
+
+/**
+ * Lets go of this phone's copies of photos whose messages were deleted, by
+ * either member. The server already refuses to send them again.
+ */
+function useForgetDeleted(
+  { results, status }: { results: Delivered[]; status: string },
+  forgetPhoto: (clientId: string) => void,
+) {
+  const shown = useRef<Delivered[]>([]);
+  useEffect(() => {
+    // Starting over isn't a deletion.
+    if (status === "LoadingFirstPage") return;
+    const left = new Set(results.map(({ id }) => id));
+    const gone = shown.current.filter(({ id }) => !left.has(id));
+    shown.current = results.filter(({ photo }) => photo);
+    if (!gone.length) return;
+    for (const { clientId } of gone) if (clientId) forgetPhoto(clientId);
+    // There's no way to remove just one. The others load again when needed.
+    Image.clearMemoryCache().catch(() => {});
+  }, [results, status, forgetPhoto]);
 }
 
 // Fully on screen, or filling much of it if it's taller than that.

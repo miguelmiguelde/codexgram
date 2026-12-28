@@ -47,6 +47,13 @@ vi.mock("@/chat/Outbox", () => ({
     hold: queue.hold,
   }),
 }));
+/** What the server says about the message of an open photo. */
+let hasPhoto: boolean | undefined;
+vi.mock("convex/react", async (original) => ({
+  ...(await original<object>()),
+  useQuery: (_: unknown, args: unknown) =>
+    args === "skip" ? undefined : hasPhoto,
+}));
 let params: Record<string, string> = {};
 vi.mock("expo-router", () => ({ useLocalSearchParams: () => params }));
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
@@ -70,6 +77,7 @@ beforeEach(() => {
   document.body.innerHTML = "<div></div>";
   root = createRoot(container());
   image = undefined;
+  hasPhoto = true;
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -213,6 +221,15 @@ describe("a photo opened full screen while it's being sent", () => {
     expect(Object.keys(queue.getState().delivered)).toHaveLength(100);
   });
 
+  test("is unavailable once its message is deleted, whatever this phone still has", async () => {
+    await finish("deliver");
+    hasPhoto = false;
+    await render(<ChatPhotoViewer key="again" />);
+    expect(viewed).toBe(null);
+    await act(async () => queue.forgetPhoto("c1"));
+    expect(viewed).toBe(null);
+  });
+
   test("is unavailable if it also couldn't be sent", async () => {
     await loseFile();
     await finish("fail");
@@ -225,11 +242,20 @@ describe("loading more of a list", () => {
   const loadMore = vi.fn();
   let renders = 0;
   let reachEnd: () => void;
-  function List({ status, shown }: { status: Status; shown: number }) {
+  function List({
+    status,
+    shown,
+    of,
+  }: {
+    status: Status;
+    shown: number;
+    of?: string;
+  }) {
     renders++;
     const onEnd = useLoadOnDemand({ status, loadMore }, shown, {
       atLeast: 3,
       count: 10,
+      of,
     });
     useEffect(() => {
       reachEnd = onEnd;
@@ -253,6 +279,17 @@ describe("loading more of a list", () => {
     expect(loadMore).toHaveBeenCalledTimes(2);
     await show("LoadingMore", 5);
     await show("CanLoadMore", 6);
+    expect(loadMore).toHaveBeenCalledTimes(2);
+  });
+
+  test("starts over when the screen switches to another list", async () => {
+    await show("CanLoadMore", 5);
+    await act(async () => reachEnd());
+    expect(loadMore).toHaveBeenCalledTimes(1);
+    // Enough on the other one, though fewer than were wanted here.
+    await render(<List status="CanLoadMore" shown={4} of="unread" />);
+    expect(loadMore).toHaveBeenCalledTimes(1);
+    await act(async () => reachEnd());
     expect(loadMore).toHaveBeenCalledTimes(2);
   });
 

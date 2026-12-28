@@ -373,6 +373,25 @@ export async function discard(ctx: MutationCtx, mediaId: Id<"media">) {
     );
 }
 
+/** Discards a photo once no message, post or profile shows it any more. */
+export async function discardUnused(ctx: MutationCtx, mediaId: Id<"media">) {
+  const media = await ctx.db.get("media", mediaId);
+  if (!media) return;
+  const [message, post, owner] = await Promise.all([
+    ctx.db
+      .query("messages")
+      .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
+      .first(),
+    ctx.db
+      .query("posts")
+      .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
+      .first(),
+    ctx.db.get("profiles", media.ownerId),
+  ]);
+  if (!message && !post && owner?.avatarMediaId !== mediaId)
+    await discard(ctx, mediaId);
+}
+
 /** Remembers the file until Cloudinary confirms that it's gone. */
 async function deleteFile(ctx: MutationCtx, publicId: string, delay = 0) {
   const queued = await ctx.db

@@ -2,7 +2,7 @@ import { blue } from "@/chat/colors";
 import { openChat } from "@/chat/open-chat";
 import { daysBetween, inboxTime } from "@/chat/time";
 import { Avatar } from "@/feed/ProfileRow";
-import { useLoadUntil } from "@/use-load-until";
+import { useLoadOnDemand } from "@/use-load-until";
 import { useNow } from "@/feed/time-ago";
 import { usePaginatedQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -44,7 +44,11 @@ export default function Messages() {
   );
   const rows = filter === "Groups" ? [] : inbox.results;
   // Unread chats can be far apart, so a page may hold few of them or none.
-  useLoadUntil(inbox, rows.length < 10, 20);
+  const loadMore = useLoadOnDemand(inbox, rows.length, {
+    atLeast: 10,
+    count: 20,
+    of: filter,
+  });
   const complete = filter === "Groups" || inbox.status === "Exhausted";
 
   return (
@@ -128,9 +132,7 @@ export default function Messages() {
       <FlatList
         data={rows}
         testID="inbox"
-        onEndReached={() => {
-          if (inbox.status === "CanLoadMore") inbox.loadMore(20);
-        }}
+        onEndReached={loadMore}
         keyExtractor={(row) => row.person.id}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
@@ -191,7 +193,7 @@ function Row({
   const { person, text, photo, outgoing, createdAt, unread, online } = row;
   const time = inboxTime(createdAt, now);
   const today = daysBetween(createdAt, now) <= 0;
-  const preview = (outgoing ? "You: " : "") + (photo ? "📷 " : "") + (text || "Photo");
+  const preview = (outgoing ? "You: " : "") + (photo ? `📷 ${text || "Photo"}` : text);
   return (
     <Pressable
       testID={`conversation-${person.id}`}

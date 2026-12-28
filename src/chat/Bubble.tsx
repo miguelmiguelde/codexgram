@@ -17,6 +17,8 @@ export type BubbleMessage = {
   /** Offered until a photo is ready and its message is being delivered. */
   onCancelUpload?: () => void;
   onOpenPhoto?: () => void;
+  /** Offers to delete a delivered message. */
+  onLongPress?: () => void;
 };
 
 type Props = {
@@ -29,7 +31,7 @@ type Props = {
 
 export function Bubble({ message, sender, scale: s, day }: Props) {
   const { outgoing, text, photo, createdAt, sending, onFailed } = message;
-  const { onCancelUpload } = message;
+  const { onCancelUpload, onLongPress } = message;
   const status = onFailed
     ? "Not sent. Tap for options."
     : sending
@@ -50,11 +52,14 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
         </Text>
       )}
       <Pressable
+        testID={`bubble-${message.key}`}
         onPress={onFailed}
+        onLongPress={onLongPress}
         // A photo is its own button, with the same label.
         accessible={!photo}
         accessibilityRole={onFailed ? "button" : "text"}
         accessibilityLabel={label}
+        accessibilityHint={onLongPress && deleteHint}
         style={[
           styles.message,
           { alignItems: outgoing ? "flex-end" : "flex-start" },
@@ -81,7 +86,9 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
                 photo={photo}
                 width={236 * s}
                 accessibilityLabel={label}
+                accessibilityHint={onLongPress && deleteHint}
                 onPress={() => (onFailed ?? message.onOpenPhoto)?.()}
+                onLongPress={onLongPress}
               />
             )}
             {!!text && (
@@ -135,6 +142,8 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
     </View>
   );
 }
+
+const deleteHint = "Touch and hold to delete";
 
 const styles = StyleSheet.create({
   day: { textAlign: "center", color: "#585b70", fontWeight: "500" },

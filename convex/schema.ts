@@ -142,5 +142,69 @@ export default defineSchema({
     clientId: v.string(),
   })
     .index("by_conversation", ["conversationId"])
+    .index("by_conversation_and_sender", ["conversationId", "senderId"])
+    .index("by_media", ["mediaId"])
+    .index("by_sender_and_client", ["senderId", "clientId"]),
+
+  // The next four are separate from `messages` for the same reason as the upload
+  // tables above.
+
+  /**
+   * Which messages a member's `unread` stands for: the received ones after this
+   * time that they can still see. Missing until it's first needed for chats
+   * from before this table.
+   */
+  readMarks: defineTable({
+    memberId: v.id("conversationMembers"),
+    readAt: v.number(),
+    // Set while `readAt` is still being worked out from the count, newest first.
+    search: v.optional(
+      v.object({
+        // Everything from this time on is unread, and so are the newest `left`
+        // of those before it.
+        from: v.number(),
+        left: v.number(),
+        // What the member has read up to in the meantime.
+        readTo: v.number(),
+        // When messages before `from` were sent that have gone since. They're
+        // in `left` if they were unread.
+        gone: v.array(v.number()),
+      }),
+    ),
+  }).index("by_member", ["memberId"]),
+
+  /** Chats whose next preview is being looked for, after `messageId` went. */
+  previewSearches: defineTable({
+    memberId: v.id("conversationMembers"),
+    messageId: v.id("messages"),
+    // Everything from this time on has been looked at.
+    before: v.number(),
+  }).index("by_member", ["memberId"]),
+
+  /** Messages one member deleted for themselves. The other still sees them. */
+  hiddenMessages: defineTable({
+    messageId: v.id("messages"),
+    profileId: v.id("profiles"),
+    conversationId: v.id("conversations"),
+    // When the message was sent, to go through these alongside the messages.
+    sentAt: v.number(),
+  })
+    .index("by_message", ["messageId", "profileId"])
+    .index("by_side", ["conversationId", "profileId", "sentAt"]),
+
+  /**
+   * What's left of a message that's gone for both: nothing of its content, but
+   * enough that a phone sending or deleting it again gets the right answer.
+   */
+  deletedMessages: defineTable({
+    messageId: v.id("messages"),
+    conversationId: v.id("conversations"),
+    senderId: v.id("profiles"),
+    clientId: v.string(),
+    sentAt: v.number(),
+    // Recognizes the same message without keeping it.
+    digest: v.optional(v.string()),
+  })
+    .index("by_message", ["messageId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),
 });
