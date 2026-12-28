@@ -28,6 +28,9 @@ import { mediaPurpose } from "./schema";
 
 const DAY = 24 * 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
+// How long Cloudinary may still be moving a file after it was asked to, even if
+// we stopped waiting for the answer.
+const moving = 2 * MINUTE;
 
 const findUpload = (ctx: QueryCtx, mediaId: Id<"media">) =>
   ctx.db
@@ -160,7 +163,11 @@ export const verify = action({
     } catch (error) {
       console.error(`Cloudinary couldn't be reached for ${mediaId}`, error);
     }
-    await ctx.runMutation(internal.media.failCheck, { mediaId, retryAt });
+    await ctx.runMutation(internal.media.failCheck, {
+      mediaId,
+      purpose,
+      retryAt,
+    });
     if (status === 404)
       throw new ConvexError("The photo didn’t finish uploading.");
     console.error(`Cloudinary verification failed: ${status}`);
@@ -213,10 +220,18 @@ const waitText = (ms: number) =>
   ms > MINUTE ? "a few minutes" : `${Math.max(2, Math.ceil(ms / 1000))} seconds`;
 
 export const failCheck = internalMutation({
-  args: { mediaId: v.id("media"), retryAt: v.optional(v.number()) },
+  args: {
+    mediaId: v.id("media"),
+    purpose: v.optional(mediaPurpose),
+    retryAt: v.optional(v.number()),
+  },
   returns: v.null(),
-  handler: async (ctx, { mediaId, retryAt }) => {
+  handler: async (ctx, { mediaId, purpose, retryAt }) => {
     const now = Date.now();
+    // Removed during the check. The move may have worked, or still be about to,
+    // with only its answer lost.
+    if (purpose === "message" && !(await ctx.db.get("media", mediaId)))
+      await deleteFile(ctx, chatPublicIdFor(mediaId), moving);
     const upload = await findUpload(ctx, mediaId);
     if (upload)
       await ctx.db.patch("uploads", upload._id, {
@@ -364,7 +379,15 @@ export async function discard(ctx: MutationCtx, mediaId: Id<"media">) {
   if (moved) await ctx.db.delete("mediaMoves", moved._id);
   await deleteFile(ctx, publicIdFor(mediaId));
   if (media?.purpose === "message")
-    await deleteFile(ctx, chatPublicIdFor(mediaId));
+    // A check that has begun, even one that failed, could still put the file
+    // there after a deletion.
+    await deleteFile(
+      ctx,
+      chatPublicIdFor(mediaId),
+      media.status === "pending" && (upload?.checkingUntil || upload?.attempts)
+        ? moving
+        : 0,
+    );
   else if (moved)
     // One that's still under way could put the file there after a deletion.
     await deleteFile(
@@ -419,13 +442,17 @@ export const abandon = mutation({
   },
 });
 
-/** Remembers the file until Cloudinary confirms that it's gone. */
+/**
+ * Remembers the file until Cloudinary confirms that it's gone. Asking again
+ * starts over: a deletion that's under way may have looked before the file got
+ * there, and its answer must not settle this one.
+ */
 async function deleteFile(ctx: MutationCtx, publicId: string, delay = 0) {
   const queued = await ctx.db
     .query("mediaDeletions")
     .withIndex("by_public_id", (q) => q.eq("publicId", publicId))
     .unique();
-  if (queued) return;
+  if (queued) await ctx.db.delete("mediaDeletions", queued._id);
   const id = await ctx.db.insert("mediaDeletions", {
     publicId,
     attempts: 0,

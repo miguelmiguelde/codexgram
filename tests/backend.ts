@@ -18,7 +18,10 @@ export function fakeCloudinary() {
   const files = new Set<string>();
   const calls: { method: string; id: string }[] = [];
   /** Return a response to override the usual answer. */
-  const rules: ((method: string, id: string) => Response | undefined)[] = [];
+  const rules: ((
+    method: string,
+    id: string,
+  ) => Response | Promise<Response> | undefined)[] = [];
   const details = { width: 1200, height: 800, version: 7 };
   vi.stubGlobal(
     "fetch",

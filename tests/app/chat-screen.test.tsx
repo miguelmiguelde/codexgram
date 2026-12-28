@@ -47,11 +47,11 @@ vi.mock("convex/react", async (original) => ({
   }),
   usePaginatedQuery: () => history,
 }));
+/** What was found after Android closed the app. */
+let recovered: object | undefined;
+const takeRecovered = vi.fn(() => void (recovered = undefined));
 vi.mock("@/feed/FeedSession", () => ({
-  useFeedSession: () => ({
-    viewer: { username: "ana" },
-    takeRecovered: () => {},
-  }),
+  useFeedSession: () => ({ viewer: { username: "ana" }, recovered, takeRecovered }),
 }));
 vi.mock("@/session/ConvexSession", () => ({
   useSessionState: () => ({ userId: "u1", photoToken: { peek: () => "t" } }),
@@ -229,6 +229,8 @@ beforeEach(async () => {
   abandon.mockReset().mockResolvedValue(null);
   pick.mockReset().mockResolvedValue([chosen]);
   clearMemoryCache.mockClear();
+  recovered = undefined;
+  takeRecovered.mockClear();
   history = { results: [], status: "Exhausted", loadMore: vi.fn() };
   document.body.innerHTML = "<div></div>";
   root = createRoot(document.body.firstElementChild!);
@@ -432,6 +434,83 @@ describe("sending several photos", () => {
   });
 });
 
+describe("a message recovered after Android closed the app", () => {
+  const file = (name: string) => ({ ...chosen, uri: `file:///${name}.jpg` }) as Photo;
+  const previews = () =>
+    Array.from({ length: 11 }, (_, i) => i).filter((i) =>
+      find(`photo-remove-${i}`),
+    ).length;
+  const text = () => (find("chat-input") as HTMLInputElement).value;
+  const type = (value: string) =>
+    act(async () => {
+      const input = find("chat-input") as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(input),
+        "value",
+      )!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const recover = async (photos: Photo[], draft?: object, id = "before") => {
+    recovered = {
+      purpose: { kind: "chat", to: "b0b0b0b0b0b0b0b0b0", userId: "u1", draft: id },
+      photos,
+      draft,
+    };
+    await render();
+  };
+  const sent = () => upload.mock.calls.map(([{ uri }]) => uri);
+
+  test("is whole again: its text, its photos and the new ones, in order", async () => {
+    await recover([file("c")], { text: "trip", photos: [file("a"), file("b")] });
+    expect(takeRecovered).toHaveBeenCalled();
+    expect(previews()).toBe(3);
+    expect(text()).toBe("trip");
+    await tap("chat-send");
+    expect(sent()).toEqual(["file:///a.jpg", "file:///b.jpg", "file:///c.jpg"]);
+    expect(delivered()).toEqual(["trip"]);
+    // Used once.
+    await render();
+    expect(previews()).toBe(0);
+    expect(text()).toBe("");
+  });
+
+  test("joins what's been added since, without repeating or replacing it", async () => {
+    pick.mockResolvedValueOnce([file("b"), file("d")]);
+    await tap("chat-gallery");
+    await type("new text");
+    await recover([file("c")], { text: "old", photos: [file("a"), file("b")] });
+    expect(text()).toBe("new text");
+    await tap("chat-send");
+    expect(sent()).toHaveLength(4);
+    expect(new Set(sent()).size).toBe(4);
+  });
+
+  test("never holds more than 10 photos", async () => {
+    const many = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => file(`p${from + i}`));
+    await recover(many(8, 5), { text: "", photos: many(0, 8) });
+    expect(previews()).toBe(10);
+  });
+
+  test("a choice this screen is still waiting for isn't added twice", async () => {
+    let finish!: (photos: Photo[]) => void;
+    pick.mockReturnValueOnce(new Promise((yes) => (finish = yes)));
+    await type("trip");
+    await tap("chat-gallery");
+    const [{ draft: id }, limit, draft] = pick.mock.lastCall!;
+    expect(limit).toBe(10);
+    // What it takes to bring this message back.
+    expect(draft).toEqual({ text: "trip", photos: [] });
+    await tap("chat-send");
+    await recover([file("c")], draft, id);
+    expect(takeRecovered).toHaveBeenCalled();
+    expect(text()).toBe("");
+    expect(previews()).toBe(0);
+    await act(async () => finish([file("c")]));
+    expect(previews()).toBe(1);
+  });
+});
+
 test.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])(
   "%i photos fill whole rows, in order",
   (count) => {
@@ -511,6 +590,32 @@ describe("deleting a message from the chat", () => {
     // Holding the caption means the whole message.
     await hold("bubble-k1");
     expect(alert.mock.lastCall![0]).toBe("Delete message?");
+  });
+
+  test("the only one I see of several is still one photo, not the message", async () => {
+    await receive([{ ...mine, batch: true, photos: grid(2) }]);
+    await hold("chat-photo-m1-2");
+    expect(options()).toEqual(["Cancel", "Whole message", "This photo"]);
+    await press("This photo");
+    await press("Delete for everyone");
+    expect(alert.mock.lastCall![1]).toContain("This photo disappears");
+    await press("Delete");
+    expect(removePhoto.mock.calls).toEqual([
+      [{ id: "m1", position: 2, scope: "everyone" }],
+    ]);
+    expect(remove).not.toHaveBeenCalled();
+
+    await hold("chat-photo-m1-2");
+    await press("Whole message");
+    expect(alert.mock.lastCall!.slice(0, 2)).toEqual([
+      "Delete the whole message?",
+      "The photos sent with this one and their caption are deleted too.",
+    ]);
+    await press("Delete for everyone");
+    // The other person may see more of them than I do.
+    expect(alert.mock.lastCall![1]).toContain("with every photo in it");
+    await press("Delete");
+    expect(remove.mock.calls).toEqual([[{ id: "m1", scope: "everyone" }]]);
   });
 
   test("one of someone else's photos can only be deleted for me", async () => {

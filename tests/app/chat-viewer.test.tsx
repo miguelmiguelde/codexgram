@@ -24,6 +24,7 @@ type Row = {
   createdAt: number;
   clientId?: string;
   photos: { position: number; ratio: number }[];
+  batch?: boolean;
 };
 /** The chat's messages with photos, oldest first. */
 let rows: Row[] = [];
@@ -36,7 +37,10 @@ const change = (next: Row[]) =>
     for (const listener of listeners) listener();
   });
 const loads: string[] = [];
+/** Holds up a side: its first page, or the ones after. */
+const slow = new Map<"older" | "newer", "first" | "more">();
 
+/* eslint-disable react-hooks/refs -- Rendering again is up to the listeners. */
 /** A stand-in for the server's paging, which stays live like the real one. */
 function usePhotos(
   args: "skip" | { from?: string; direction: "older" | "newer" },
@@ -77,6 +81,23 @@ function usePhotos(
   };
 }
 
+/* eslint-enable react-hooks/refs */
+
+/** The same list while a page of that side is still loading. */
+function heldUp(
+  list: ReturnType<typeof usePhotos>,
+  args: Parameters<typeof usePhotos>[0],
+  { initialNumItems }: { initialNumItems: number },
+) {
+  const wait = args !== "skip" && slow.get(args.direction);
+  const loadMore = () => {};
+  if (wait === "first")
+    return { results: [], status: "LoadingFirstPage", loadMore };
+  return wait === "more" && list.status === "CanLoadMore"
+    ? { results: list.results.slice(0, initialNumItems), status: "LoadingMore", loadMore }
+    : list;
+}
+
 const remove = vi.fn();
 const removePhoto = vi.fn();
 const alert = vi.fn();
@@ -94,7 +115,7 @@ const errors = new Map<string, () => void>();
 vi.mock("convex/react", async (original) => ({
   ...(await original<object>()),
   usePaginatedQuery: (_: unknown, ...rest: Parameters<typeof usePhotos>) =>
-    usePhotos(...rest),
+    heldUp(usePhotos(...rest), ...rest),
   useMutation: (mutation: Parameters<typeof getFunctionName>[0]) =>
     getFunctionName(mutation) === "messages:remove" ? remove : removePhoto,
 }));
@@ -258,6 +279,7 @@ beforeEach(() => {
   root = createRoot(document.body.firstElementChild!);
   rows = [];
   loads.length = 0;
+  slow.clear();
   errors.clear();
   for (const mock of [remove, removePhoto]) mock.mockReset().mockResolvedValue(null);
   alert.mockReset();
@@ -386,6 +408,27 @@ describe("deleting the open photo", () => {
     expect(back).not.toHaveBeenCalled();
   });
 
+  test("the only one I see of several goes alone, and says so", async () => {
+    rows = [
+      message(1),
+      message(2, 0, {
+        outgoing: true,
+        batch: true,
+        photos: [{ position: 2, ratio: 1 }],
+      }),
+    ];
+    await show({ message: id(2), position: "2" });
+    await tap("delete-photo");
+    await press("This photo");
+    await press("Delete for everyone");
+    expect(alert.mock.lastCall![1]).toContain("This photo disappears");
+    await press("Delete");
+    expect(removePhoto.mock.calls).toEqual([
+      [{ id: id(2), position: 2, scope: "everyone" }],
+    ]);
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   test("all of them leaves for another message, or closes", async () => {
     rows = [message(1, 2), message(2, 3)];
     remove.mockImplementation(({ id }) => change(rows.filter((row) => row.id !== id)));
@@ -423,6 +466,91 @@ describe("deleting the open photo", () => {
     await tap("next-photo");
     expect(open()).toBe(at(3));
   });
+});
+
+describe("deleting the open photo before its neighbors have loaded", () => {
+  const without = (n: number) => rows.filter((row) => row.id !== id(n));
+  const release = (side: "older" | "newer") => {
+    slow.delete(side);
+    return change(rows);
+  };
+
+  test("older ones that load later don't become the next ones", async () => {
+    // The page back holds only the open photo so far.
+    rows = [...Array.from({ length: 20 }, (_, i) => message(i + 1)), message(21)];
+    await show({ message: id(21) });
+    // Everything that had loaded goes too, so no neighbor is left to go by.
+    slow.set("older", "first");
+    await change([message(1), message(2)]);
+    expect(open()).toBe("This photo is unavailable.");
+    expect(find("previous-photo")).toBe(null);
+    await release("older");
+    expect(find("next-photo")).toBe(null);
+    await tap("previous-photo");
+    expect(open()).toBe(at(2));
+  });
+
+  test("it goes on to the newer one, not back, once that's there", async () => {
+    rows = [message(1), message(2), message(3)];
+    slow.set("newer", "first");
+    await show({ message: id(2) });
+    remove.mockImplementation(() => change(without(2)));
+    await tap("delete-photo");
+    await press("Delete for me");
+    expect(open()).toBe("loading");
+    await release("newer");
+    expect(open()).toBe(at(3));
+    expect(back).not.toHaveBeenCalled();
+  });
+
+  test("it goes back only when nothing newer was left", async () => {
+    rows = [message(1), message(2)];
+    slow.set("newer", "first");
+    await show({ message: id(2) });
+    remove.mockImplementation(() => change(without(2)));
+    await tap("delete-photo");
+    await press("Delete for me");
+    expect(open()).toBe("loading");
+    await release("newer");
+    expect(open()).toBe(at(1));
+  });
+
+  test("a photo keeps its place between its neighbors while all others change", async () => {
+    rows = [message(1), message(5, 3), message(9)];
+    await show({ message: id(5), position: "1" });
+    await change([message(2), message(8)]);
+    expect(open()).toBe("This photo is unavailable.");
+    await tap("next-photo");
+    expect(open()).toBe(at(8));
+    await tap("previous-photo");
+    expect(open()).toBe(at(2));
+  });
+});
+
+test("an old photo that wasn't sent waits for the ones after it to load", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(3);
+  queue = outbox(() => Promise.reject(new Error("offline")));
+  await queue.send(bob, "", [photo("file:///a.jpg")]);
+  vi.mocked(Date.now).mockRestore();
+  // Sent since, from another phone: more than one page of them.
+  rows = [
+    ...[1, 2].map((n) => message(n)),
+    ...Array.from({ length: 40 }, (_, i) => message(i + 4)),
+  ];
+  slow.set("older", "more");
+  await show({ client: "c1" });
+  expect(open()).toBe("file:///a.jpg");
+  // The oldest one that's loaded isn't the one that follows it.
+  expect(find("next-photo")).toBe(null);
+  expect(find("previous-photo")).toBe(null);
+  slow.clear();
+  await change(rows);
+  await vi.waitFor(() => expect(find("previous-photo")).not.toBe(null));
+  await tap("next-photo");
+  expect(open()).toBe(at(4));
+  await tap("previous-photo");
+  await tap("previous-photo");
+  expect(open()).toBe(at(2));
 });
 
 describe("a photo opened full screen while it's being sent", () => {

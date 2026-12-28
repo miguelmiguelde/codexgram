@@ -10,14 +10,18 @@ import { useNow } from "@/feed/time-ago";
 import {
   pickPhotos,
   takePhoto,
+  type ChatDraft,
   type Photo,
   type PickerPurpose,
 } from "@/photos/picker";
+import { addPhotos } from "@/photos/picker-purpose";
+import type { Recovered } from "@/photos/use-recovered-photo";
 import { routeId } from "@/route-id";
 import { useSessionState } from "@/session/ConvexSession";
 import { useLoadOnDemand } from "@/use-load-until";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
+import { randomUUID } from "expo-crypto";
 import { Image } from "expo-image";
 import { router, useIsFocused, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -82,20 +86,31 @@ function Chat({ id }: { id: string | null }) {
   const now = useNow();
   const list = useRef<FlatList<Row>>(null);
   const [draft, setDraft] = useState("");
-  const [chosen, setChosen] = useState<Photo[]>();
-  // Android may have closed the app while the member was choosing these.
+  const [photos, setPhotos] = useState<Photo[]>([]);
+  const changePhotos = (change: (photos: Photo[]) => Photo[]) =>
+    setPhotos((now) => change(now).slice(0, maxPhotos));
+  // The last choice this screen started. It gets the result itself, and still
+  // has what the message had before.
+  const [asked, setAsked] = useState<string>();
+  // Android may have closed the app while the member was choosing photos.
   const rescued =
     recovered?.purpose.kind === "chat" && recovered.purpose.to === id
-      ? recovered.photos
-      : [];
-  const photos = chosen ?? rescued;
-  function changePhotos(change: (photos: Photo[]) => Photo[]) {
-    setChosen((now) => {
-      const next = change(now ?? rescued).slice(0, maxPhotos);
-      return next.length ? next : undefined;
-    });
-    takeRecovered();
+      ? recovered
+      : undefined;
+  const [used, setUsed] = useState<Recovered>();
+  if (rescued && rescued !== used) {
+    setUsed(rescued);
+    const { purpose, draft: before } = rescued;
+    if (!(purpose.kind === "chat" && purpose.draft && purpose.draft === asked)) {
+      changePhotos((now) =>
+        addPhotos(before?.photos ?? [], now, rescued.photos),
+      );
+      setDraft((now) => now || (before?.text ?? ""));
+    }
   }
+  useEffect(() => {
+    if (rescued) takeRecovered();
+  }, [rescued, takeRecovered]);
   const disabled = !draft.trim() && !photos.length;
   const person = thread?.person;
   const [seen, setSeen] = useState<Row>();
@@ -171,7 +186,11 @@ function Chat({ id }: { id: string | null }) {
   );
 
   async function attach(
-    choose: (purpose: PickerPurpose, limit: number) => Promise<Photo[]>,
+    choose: (
+      purpose: PickerPurpose,
+      limit: number,
+      draft: ChatDraft,
+    ) => Promise<Photo[]>,
   ) {
     if (!person || !userId) return;
     const left = maxPhotos - photos.length;
@@ -182,13 +201,19 @@ function Chat({ id }: { id: string | null }) {
       );
       return;
     }
-    const picked = await choose({ kind: "chat", to: person.id, userId }, left);
+    const id = randomUUID();
+    setAsked(id);
+    const picked = await choose(
+      { kind: "chat", to: person.id, userId, draft: id },
+      left,
+      { text: draft, photos },
+    );
     if (picked.length) changePhotos((now) => [...now, ...picked]);
   }
   const fromGallery = () => attach(pickPhotos);
   const fromCamera = () =>
-    attach(async (purpose) => {
-      const taken = await takePhoto(purpose);
+    attach(async (purpose, _, before) => {
+      const taken = await takePhoto(purpose, before);
       return taken ? [taken] : [];
     });
 

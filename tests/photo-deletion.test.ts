@@ -390,3 +390,38 @@ describe("the photos of a chat", () => {
     expect(pages).toBeLessThan(5);
   }, 30_000);
 });
+
+describe("whether a message was sent with several photos", () => {
+  const flags = async (who: Awaited<ReturnType<typeof setup>>["ana"]) => [
+    ...(await who.timeline("older")).rows.map(({ batch }) => batch),
+  ];
+
+  test("is told however few each member has left, and to both the same", async () => {
+    const s = await setup();
+    const { id } = await s.ana.photos(3);
+    await s.ana.photos(1, "single");
+    expect(await flags(s.ana)).toEqual([false, true]);
+    await s.ana.removePhoto(id, 0, "me");
+    await s.ana.removePhoto(id, 1, "me");
+    expect(await s.ana.shown()).toEqual([["single", [0]], ["", [2]]]);
+    expect(await flags(s.ana)).toEqual([false, true]);
+    // The other member deleting the same ones changes nothing here to notice.
+    await s.ben.removePhoto(id, 0, "me");
+    await s.ben.removePhoto(id, 1, "me");
+    expect(await s.rows("messagePhotos")).toEqual([]);
+    expect(await flags(s.ana)).toEqual([false, true]);
+    expect(await flags(s.ben)).toEqual([false, true]);
+  });
+
+  test("the last one I see can go for everyone without the others", async () => {
+    const s = await setup();
+    const { id, mediaIds } = await s.ana.photos(3, "trip");
+    await s.ana.removePhoto(id, 0, "me");
+    await s.ana.removePhoto(id, 1, "me");
+    await s.ana.removePhoto(id, 2, "everyone");
+    await s.settle();
+    expect(await s.ana.shown()).toEqual([["trip", []]]);
+    expect(await s.ben.shown()).toEqual([["trip", [0, 1]]]);
+    expect(s.left(mediaIds)).toEqual([true, true, false]);
+  });
+});

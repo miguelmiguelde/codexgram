@@ -1,0 +1,203 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  forgetPicker,
+  pickPhotos,
+  recoverPhoto,
+  takePhoto,
+  type Photo,
+  type PickerPurpose,
+} from "@/photos/picker";
+
+/** What outlives the app: its secure store and its files. */
+const secure = new Map<string, string>();
+const files = new Map<string, { text: string; modifiedAt: number }>();
+/** What Android kept of the interrupted choice. */
+let pending: { assets: Photo[] } | null = null;
+let os = "android";
+const gallery = vi.fn();
+const camera = vi.fn();
+
+vi.mock("expo-secure-store", () => ({
+  setItemAsync: async (key: string, value: string) => void secure.set(key, value),
+  getItemAsync: async (key: string) => secure.get(key) ?? null,
+  deleteItemAsync: async (key: string) => void secure.delete(key),
+}));
+vi.mock("expo-file-system", () => {
+  class File {
+    uri: string;
+    constructor(...parts: string[]) {
+      this.uri = parts.join("/");
+    }
+    get exists() {
+      return files.has(this.uri);
+    }
+    get size() {
+      return files.get(this.uri)!.text.length;
+    }
+    get lastModified() {
+      return files.get(this.uri)!.modifiedAt;
+    }
+    async write(text: string) {
+      files.set(this.uri, { text, modifiedAt: Date.now() });
+    }
+    async text() {
+      if (!this.exists) throw new Error("No such file");
+      return files.get(this.uri)!.text;
+    }
+    delete() {
+      if (!files.delete(this.uri)) throw new Error("No such file");
+    }
+  }
+  class Directory {
+    exists = true;
+    uri: string;
+    constructor(...parts: string[]) {
+      this.uri = parts.join("/");
+    }
+    list() {
+      return [...files.keys()]
+        .filter((uri) => uri.startsWith(this.uri))
+        .map((uri) => new File(uri));
+    }
+  }
+  return { File, Directory, Paths: { cache: "file:///cache" } };
+});
+vi.mock("expo-image", () => ({
+  Image: { loadAsync: async () => ({ width: 4, height: 3 }) },
+}));
+vi.mock("expo-image-picker", () => ({
+  launchImageLibraryAsync: () => gallery(),
+  launchCameraAsync: () => camera(),
+  requestCameraPermissionsAsync: async () => ({ granted: true }),
+  getPendingResultAsync: async () => pending,
+}));
+vi.mock("react-native", () => ({
+  Alert: { alert: vi.fn() },
+  Linking: {},
+  Platform: {
+    get OS() {
+      return os;
+    },
+  },
+}));
+
+/** A photo the picker copied into the app's cache. */
+const photo = (name: string): Photo => {
+  const uri = `file:///cache/ImagePicker/${name}.jpg`;
+  files.set(uri, { text: name, modifiedAt: Date.now() });
+  return { uri, width: 3, height: 2 } as Photo;
+};
+const purpose: PickerPurpose = { kind: "chat", to: "bob", userId: "u1", draft: "d1" };
+const never = () => new Promise<never>(() => {});
+/** Opens the gallery or camera, where Android then closes the app. */
+async function interrupt(open: () => Promise<unknown>) {
+  void open();
+  await vi.waitFor(() =>
+    expect(gallery.mock.calls.length + camera.mock.calls.length).toBe(1),
+  );
+}
+const uris = (photos?: Photo[]) => photos?.map(({ uri }) => uri);
+const draftLeft = () => files.has("file:///cache/chat-draft.json");
+
+beforeEach(() => {
+  secure.clear();
+  files.clear();
+  pending = null;
+  os = "android";
+  gallery.mockReset().mockImplementation(never);
+  camera.mockReset().mockImplementation(never);
+});
+afterEach(() => void vi.restoreAllMocks());
+
+describe("a message Android interrupted by closing the app", () => {
+  test("gets back its text and earlier photos along with the new ones", async () => {
+    const before = [photo("a"), photo("b")];
+    await interrupt(() => pickPhotos(purpose, 8, { text: "trip", photos: before }));
+    pending = { assets: [photo("c")] };
+    const found = await recoverPhoto("u1");
+    expect(found?.purpose).toEqual(purpose);
+    expect(found?.draft?.text).toBe("trip");
+    expect(uris(found?.draft?.photos)).toEqual(uris(before));
+    expect(uris(found?.photos)).toEqual(uris(pending.assets));
+    // Only once, and nothing of it stays behind.
+    expect(await recoverPhoto("u1")).toBe(null);
+    expect(draftLeft()).toBe(false);
+  });
+
+  test("gets them back when nothing was chosen in the end", async () => {
+    await interrupt(() => pickPhotos(purpose, 9, { text: "", photos: [photo("a")] }));
+    const found = await recoverPhoto("u1");
+    expect(found?.photos).toEqual([]);
+    expect(found?.draft?.photos).toHaveLength(1);
+  });
+
+  test("gets them back after taking a photo, which isn't one of the old ones", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+    const before = [photo("a")];
+    now.mockReturnValue(2000);
+    await interrupt(() => takePhoto(purpose, { text: "hi", photos: before }));
+    now.mockReturnValue(3000);
+    const taken = photo("taken");
+    const found = await recoverPhoto("u1");
+    expect(uris(found?.photos)).toEqual([taken.uri]);
+    expect(uris(found?.draft?.photos)).toEqual(uris(before));
+    expect(found?.draft?.text).toBe("hi");
+  });
+
+  test("leaves out a photo whose file is gone", async () => {
+    const before = [photo("a"), photo("b")];
+    await interrupt(() => pickPhotos(purpose, 8, { text: "", photos: before }));
+    files.delete(before[0].uri);
+    const found = await recoverPhoto("u1");
+    expect(uris(found?.draft?.photos)).toEqual([before[1].uri]);
+  });
+
+  test("with nothing in it, and nothing chosen, there's nothing to recover", async () => {
+    await interrupt(() => pickPhotos(purpose, 10, { text: "", photos: [] }));
+    expect(await recoverPhoto("u1")).toBe(null);
+  });
+
+  test("isn't given to the next member, or kept for them", async () => {
+    const draft = { text: "secret", photos: [photo("a")] };
+    await interrupt(() => pickPhotos(purpose, 9, draft));
+    expect(await recoverPhoto("u2")).toBe(null);
+    expect(draftLeft()).toBe(false);
+    void pickPhotos(purpose, 9, draft);
+    await vi.waitFor(() => expect(gallery).toHaveBeenCalledTimes(2));
+    expect(draftLeft()).toBe(true);
+    // As signing out does.
+    await forgetPicker();
+    expect(draftLeft()).toBe(false);
+    expect(secure.size).toBe(0);
+  });
+
+  test("a damaged or older draft doesn't get in the way of the photos", async () => {
+    for (const text of ["{", JSON.stringify({ draft: "d0", text: "old", photos: [] })]) {
+      gallery.mockClear();
+      await interrupt(() => pickPhotos(purpose, 10, { text: "x", photos: [] }));
+      files.set("file:///cache/chat-draft.json", { text, modifiedAt: 0 });
+      pending = { assets: [photo("c")] };
+      const found = await recoverPhoto("u1");
+      expect(found?.photos).toHaveLength(1);
+      expect(found?.draft).toBe(undefined);
+    }
+  });
+});
+
+test("an ordinary choice leaves nothing behind", async () => {
+  const chosen = photo("c");
+  gallery.mockImplementation(async () => {
+    expect(draftLeft()).toBe(true);
+    return { assets: [chosen] };
+  });
+  const draft = { text: "trip", photos: [photo("a")] };
+  expect(await pickPhotos(purpose, 9, draft)).toEqual([chosen]);
+  expect(draftLeft()).toBe(false);
+  expect(await recoverPhoto("u1")).toBe(null);
+});
+
+test("an iPhone never writes the message to a file", async () => {
+  os = "ios";
+  await interrupt(() => pickPhotos(purpose, 9, { text: "trip", photos: [] }));
+  expect(draftLeft()).toBe(false);
+});

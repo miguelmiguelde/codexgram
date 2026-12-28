@@ -7,12 +7,14 @@ import { maxPhotos } from "../../convex/model/photos";
 import {
   cameraOpenedAt,
   newestSince,
+  parseDraft,
   parsePurpose,
+  type ChatDraft,
   type PickerPurpose,
 } from "./picker-purpose";
 
 export type Photo = ImagePicker.ImagePickerAsset;
-export type { PickerPurpose } from "./picker-purpose";
+export type { ChatDraft, PickerPurpose } from "./picker-purpose";
 
 const key = "photo-picker-purpose";
 const options: ImagePicker.ImagePickerOptions = {
@@ -25,7 +27,43 @@ const square: ImagePicker.ImagePickerOptions = {
   aspect: [1, 1],
 };
 
-export const forgetPicker = () => SecureStore.deleteItemAsync(key);
+// Too big for the secure store. It's next to the photos it names, in this app's
+// private cache, and only there while the gallery or camera is open.
+const draftFile = () => new File(Paths.cache, "chat-draft.json");
+
+export async function forgetPicker() {
+  try {
+    const file = draftFile();
+    if (file.exists) file.delete();
+  } finally {
+    await SecureStore.deleteItemAsync(key);
+  }
+}
+
+/** Only Android closes the app. Choosing a photo works without this too. */
+async function keepDraft(draft: string, { text, photos }: ChatDraft) {
+  if (Platform.OS !== "android") return;
+  try {
+    await draftFile().write(JSON.stringify({ draft, text, photos }));
+  } catch (error) {
+    console.warn("Couldn't keep the draft", error);
+  }
+}
+
+/** The part of a message from before the choice, if its files are still there. */
+async function savedDraft(id: string) {
+  try {
+    const draft = parseDraft(await draftFile().text(), id);
+    return (
+      draft && {
+        ...draft,
+        photos: draft.photos.filter(({ uri }) => new File(uri).exists),
+      }
+    );
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Android can close the app to free memory while the gallery or camera is open.
@@ -35,7 +73,10 @@ async function open(
   purpose: PickerPurpose,
   launch: () => Promise<ImagePicker.ImagePickerResult>,
   cameraAt?: number,
+  draft?: ChatDraft,
 ) {
+  if (purpose.kind === "chat" && purpose.draft && draft)
+    await keepDraft(purpose.draft, draft);
   await SecureStore.setItemAsync(
     key,
     JSON.stringify({ ...purpose, cameraAt }),
@@ -50,10 +91,14 @@ async function open(
 async function choose(
   purpose: PickerPurpose,
   settings: ImagePicker.ImagePickerOptions,
+  draft?: ChatDraft,
 ) {
   try {
-    return await open(purpose, () =>
-      ImagePicker.launchImageLibraryAsync(settings),
+    return await open(
+      purpose,
+      () => ImagePicker.launchImageLibraryAsync(settings),
+      undefined,
+      draft,
     );
   } catch {
     Alert.alert("Couldn’t open your photos", "Please try again.");
@@ -65,15 +110,23 @@ export const pickPhoto = async (purpose: PickerPurpose) =>
   (await choose(purpose, purpose.kind === "avatar" ? square : options)).at(0);
 
 /** Up to `limit` photos, in the order they were chosen. */
-export const pickPhotos = (purpose: PickerPurpose, limit: number) =>
-  choose(purpose, {
-    ...options,
-    allowsMultipleSelection: true,
-    orderedSelection: true,
-    selectionLimit: limit,
-  });
+export const pickPhotos = (
+  purpose: PickerPurpose,
+  limit: number,
+  draft?: ChatDraft,
+) =>
+  choose(
+    purpose,
+    {
+      ...options,
+      allowsMultipleSelection: true,
+      orderedSelection: true,
+      selectionLimit: limit,
+    },
+    draft,
+  );
 
-export async function takePhoto(purpose: PickerPurpose) {
+export async function takePhoto(purpose: PickerPurpose, draft?: ChatDraft) {
   try {
     const { granted, canAskAgain } =
       await ImagePicker.requestCameraPermissionsAsync();
@@ -83,6 +136,7 @@ export async function takePhoto(purpose: PickerPurpose) {
           purpose,
           () => ImagePicker.launchCameraAsync(options),
           Date.now(),
+          draft,
         )
       ).at(0);
     // Declining the system prompt just now needs no second alert.
@@ -105,14 +159,21 @@ export async function takePhoto(purpose: PickerPurpose) {
 
 /**
  * The photos chosen just before Android closed the app, if this same member
- * chose them. More than one is only possible for a chat. Null on iOS, and whenever there's nothing to recover.
+ * chose them. More than one is only possible for a chat, which also gets back
+ * what the message had before, even if nothing was added to it. Null on iOS,
+ * and whenever there's nothing to recover.
  */
 export async function recoverPhoto(userId: string) {
   if (Platform.OS !== "android") return null;
   const saved = await SecureStore.getItemAsync(key).catch(() => null);
   if (!saved) return null;
-  await forgetPicker().catch(() => {});
   const purpose = parsePurpose(saved, userId);
+  const draft =
+    (purpose?.kind === "chat" &&
+      purpose.draft &&
+      (await savedDraft(purpose.draft))) ||
+    undefined;
+  await forgetPicker().catch(() => {});
   if (!purpose) return null;
   const result = await ImagePicker.getPendingResultAsync().catch(() => null);
   const chosen = (result && "assets" in result && result.assets) || [];
@@ -120,7 +181,9 @@ export async function recoverPhoto(userId: string) {
     ? undefined
     : await findCameraPhoto(cameraOpenedAt(saved)).catch(() => undefined);
   const photos = taken ? [taken] : chosen.slice(0, maxPhotos);
-  return photos.length ? { purpose, photos } : null;
+  return photos.length || draft?.text || draft?.photos.length
+    ? { purpose, photos, draft }
+    : null;
 }
 
 /**

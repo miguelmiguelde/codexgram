@@ -227,6 +227,111 @@ describe("abandoned uploads", () => {
     expect([...s.files]).toEqual([]);
   });
 
+  describe("during a check", () => {
+    /** Gives up a photo right after Cloudinary was asked to move it. */
+    async function cancelled() {
+      const s = await setup();
+      const id = await s.ana.authorize("message", s.ben.id);
+      let answer!: { fail: () => void };
+      s.rules.push((method) =>
+        method === "rename"
+          ? new Promise((_, reject) => {
+              answer = { fail: () => reject(new Error("aborted")) };
+            })
+          : undefined,
+      );
+      const check = s.ana.verify(id).catch((error: Error) => error);
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      const pass = async (ms: number) => {
+        await vi.advanceTimersByTimeAsync(ms);
+        await s.t.finishInProgressScheduledFunctions();
+      };
+      return {
+        ...s,
+        id,
+        check,
+        pass,
+        loseAnswer: () => answer.fail(),
+        /** The move happens now, whether or not anyone still waits for it. */
+        land: () => {
+          s.files.delete(`codexgram/${id}`);
+          s.files.add(chatFile(id));
+        },
+      };
+    }
+
+    test("a move whose answer is lost leaves nothing behind", async () => {
+      const s = await cancelled();
+      await s.abandon(s.ana, [s.id]);
+      s.land();
+      await s.pass(1);
+      s.loseAnswer();
+      await s.check;
+      await s.settle();
+      expect([...s.files]).toEqual([]);
+      expect(await s.rows("mediaDeletions")).toEqual([]);
+    });
+
+    test("nor does one that finishes a minute later, with the check cut short", async () => {
+      const s = await cancelled();
+      await s.abandon(s.ana, [s.id]);
+      await s.pass(60_000);
+      s.land();
+      await s.settle();
+      expect([...s.files]).toEqual([]);
+    });
+
+    test("nor one that was given up after the check had failed", async () => {
+      const s = await cancelled();
+      s.loseAnswer();
+      await s.check;
+      await s.abandon(s.ana, [s.id]);
+      await s.pass(1000);
+      s.land();
+      await s.settle();
+      expect([...s.files]).toEqual([]);
+    });
+
+    test("nor one given up just before the check finds out", async () => {
+      const s = await cancelled();
+      // As if the first deletion had already run its course.
+      await s.abandon(s.ana, [s.id]);
+      await s.settle();
+      s.land();
+      s.loseAnswer();
+      await s.check;
+      await s.settle();
+      expect([...s.files]).toEqual([]);
+    });
+
+    test("a deletion that looked too early doesn't settle the next one", async () => {
+      const s = await setup();
+      const [id] = await s.uploads(1);
+      s.files.delete(chatFile(id));
+      let early = true;
+      s.rules.push((method, file) => {
+        if (method !== "destroy" || file !== chatFile(id) || !early) return;
+        early = false;
+        // Nothing there. The file arrives before that answer does.
+        return (async () => {
+          s.files.add(file);
+          await s.t.mutation(internal.media.markReady, {
+            mediaId: id,
+            width: 1,
+            height: 1,
+            version: 1,
+          });
+          return Response.json({ result: "not found" });
+        })();
+      });
+      await s.abandon(s.ana, [id]);
+      await s.settle();
+      expect(early).toBe(false);
+      expect([...s.files]).toEqual([]);
+      expect(await s.rows("mediaDeletions")).toEqual([]);
+    });
+  });
+
   test("photos in use, and other people's, stay", async () => {
     const s = await setup();
     const sent = await s.uploads(3);

@@ -3,6 +3,7 @@ import {
   around,
   photoKey,
   photoTimeline,
+  type Place,
   type TimelinePhoto,
 } from "@/chat/photo-timeline";
 import { useDeleteMessage } from "@/chat/use-delete-message";
@@ -63,14 +64,27 @@ export default function ChatPhotoViewer() {
   const [current, setCurrent] = useState(() =>
     photoKey({ messageId: message, clientId: client }, opened.position),
   );
-  const [seen, setSeen] = useState<string[]>([]);
-  const { item, before, after } = around(photos, current, seen);
-  const keys = photos.map(({ key }) => key);
-  if (item && keys.join() !== seen.join()) setSeen(keys);
+  // Where each photo is, or was before it was deleted.
+  const [places, setPlaces] = useState<Readonly<Record<string, Place>>>({});
+  const moved = photos.filter(
+    ({ key, createdAt }) => places[key]?.createdAt !== createdAt,
+  );
+  if (moved.length)
+    setPlaces({
+      ...places,
+      ...Object.fromEntries(
+        moved.map(({ key, createdAt, position }) => [
+          key,
+          { createdAt, position },
+        ]),
+      ),
+    });
+  const place: Place | undefined = places[current];
+  const { item, before, after } = around(photos, current, place);
   const previous = photos.at(before - 1);
   const next = photos.at(photos.length - after);
   // One that isn't there at all is no reason to go through the whole chat.
-  const found = !!item || seen.length > 0;
+  const found = !!item || !!place;
   useLoadUntil(older, found && before < ahead, pageSize);
   useLoadUntil(newer, found && after < ahead, pageSize);
 
@@ -82,7 +96,8 @@ export default function ChatPhotoViewer() {
   // After deleting the open photo, go on to the one that takes its place.
   const [deleted, setDeleted] = useState<string>();
   const leaving = deleted === current && !item;
-  const neighbor = (after ? next : undefined) ?? (before ? previous : undefined);
+  // Only back once it's certain that nothing newer is left to load.
+  const neighbor = after ? next : atEnd && before ? previous : undefined;
   if (leaving && neighbor) setCurrent(neighbor.key);
   const close = leaving && !neighbor && atStart && atEnd;
   useEffect(() => {
@@ -110,7 +125,7 @@ export default function ChatPhotoViewer() {
       onError: local ? () => forgetPhoto(clientId) : undefined,
     };
   };
-  const loading = !!chat && !seen.length && older.status === "LoadingFirstPage";
+  const loading = !!chat && !found && older.status === "LoadingFirstPage";
   const delivered = item?.message;
   return (
     <PhotoViewer

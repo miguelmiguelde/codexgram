@@ -99,6 +99,12 @@ async function photosOf(ctx: QueryCtx, message: Doc<"messages">) {
   ];
 }
 
+/** Whether a message that still has photos was sent with more than one. */
+const isBatch = async (ctx: QueryCtx, message: Doc<"messages">) =>
+  (await photosOf(ctx, message)).length > 1 ||
+  // Down to one. A message that was sent with one has none left after an edit.
+  (await findEdit(ctx, message._id)) !== null;
+
 /** Which photos of a message a member deleted for themselves. */
 async function hiddenPhotosOf(
   ctx: QueryCtx,
@@ -583,6 +589,9 @@ const messageRow = v.object({
   text: v.string(),
   // The images come from `/chat-photos`, which checks membership.
   photos: v.array(v.object({ position: v.number(), ratio: v.number() })),
+  // Whether it was sent with several, however many of them are left to see. It
+  // never changes, so it doesn't tell what the other member deleted.
+  batch: v.boolean(),
   // The first one, for phones that only know about one.
   photo: v.optional(v.object({ ratio: v.number() })),
   createdAt: v.number(),
@@ -601,8 +610,9 @@ async function rowsFor(
     page.map(async (row) => {
       if (hidden.has(row._id)) return null;
       const outgoing = row.senderId === side.profileId;
+      const visible = await photosFor(ctx, row, side.profileId);
       const photos = await Promise.all(
-        (await photosFor(ctx, row, side.profileId)).map(
+        visible.map(
           async ({ position, mediaId }) => {
             const media = await ctx.db.get("media", mediaId);
             const ratio = (media?.width ?? 1) / (media?.height ?? 1);
@@ -615,6 +625,7 @@ async function rowsFor(
         outgoing,
         text: row.text,
         photos,
+        batch: visible.length > 0 && (await isBatch(ctx, row)),
         photo: photos[0] && { ratio: photos[0].ratio },
         createdAt: row._creationTime,
         clientId: outgoing ? row.clientId : undefined,
