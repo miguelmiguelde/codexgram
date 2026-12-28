@@ -12,6 +12,8 @@ export type Outgoing = {
   progress: number;
   /** Set once the photo is stored, so a retry doesn't send it again. */
   mediaId?: Id<"media">;
+  /** The photo it was last sent with. The server may have the message already. */
+  offered?: Id<"media">;
   createdAt: number;
   /** While true it can't be discarded. The server may have it already. */
   delivering?: boolean;
@@ -177,7 +179,13 @@ export class OutboxQueue {
     const controller = new AbortController();
     const { signal } = controller;
     this.running.set(clientId, controller);
-    const ready = this.prepare(item, signal);
+    // One that was sent before goes again as it was: only the server knows if it
+    // arrived, and it recognizes it by the same photo, even one that's gone.
+    const { mediaId: earlier, offered } = item;
+    const ready =
+      earlier && earlier === offered
+        ? Promise.resolve(earlier)
+        : this.prepare(item, signal);
     // Handled below, once it's this message's turn.
     ready.catch(() => {});
     const turn = (this.lastTurn.get(to) ?? Promise.resolve()).then(async () => {
@@ -216,7 +224,7 @@ export class OutboxQueue {
     mediaId?: Id<"media">,
   ) {
     this.stopIfDiscarded(clientId);
-    this.change(clientId, { delivering: true });
+    this.change(clientId, { delivering: true, offered: mediaId });
     try {
       return await this.server.deliver({ clientId, to, text, mediaId });
     } catch (error) {

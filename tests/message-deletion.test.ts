@@ -512,6 +512,121 @@ describe("very long chats", () => {
     expect(await ben.unread()).toBe(0);
   }, 30_000);
 
+  describe("from before read positions were stored", () => {
+    /** 3,002 unread messages after a read one, and no stored position. */
+    async function oldChat() {
+      const s = await longChat();
+      const read = await s.ana.say("read");
+      await s.ben.read(read);
+      const oldest = await s.ana.say("oldest unread");
+      await s.seed("ana", 1000);
+      const middle = await s.ana.say("middle");
+      await s.seed("ana", 2000);
+      await s.t.run(async (ctx) => {
+        for (const { _id } of await ctx.db.query("readMarks").collect())
+          await ctx.db.delete("readMarks", _id);
+      });
+      const count = async () => (await s.ben.inbox())[0].unread;
+      expect(await count()).toBe(3002);
+      return { ...s, read, oldest, middle, count };
+    }
+
+    test("deleting one message changes the count by one at most", async () => {
+      const { ana, ben, read, oldest, count, settle } = await oldChat();
+      const newest = await ana.say("newest");
+      expect(await count()).toBe(3003);
+      await ben.remove(newest);
+      expect(await count()).toBe(3002);
+      await settle();
+      expect(await count()).toBe(3002);
+      await ben.remove(read);
+      expect(await count()).toBe(3002);
+      await ana.remove(oldest, "everyone");
+      expect(await count()).toBe(3001);
+    }, 30_000);
+
+    test("messages that come and go before that's worked out count right", async () => {
+      const { ana, ben, read, oldest, middle, count, settle } = await oldChat();
+      // All before the search for the position gets to them.
+      await ben.remove(read);
+      await ana.remove(oldest, "everyone");
+      await ben.remove(middle);
+      await ana.remove(middle, "everyone");
+      await ana.say("new");
+      await settle();
+      expect(await count()).toBe(3001);
+      await ben.read(await ana.say("last"));
+      await settle();
+      expect(await ben.unread()).toBe(0);
+    }, 30_000);
+
+    test("reading up to a message leaves exactly the newer ones", async () => {
+      const { ana, ben, read, oldest, middle, count, settle } = await oldChat();
+      await ben.read(read);
+      await settle();
+      expect(await count()).toBe(3002);
+      await ben.read(middle);
+      await ana.remove(oldest, "everyone");
+      await settle();
+      expect(await count()).toBe(2000);
+    }, 30_000);
+
+    test("reading up to one before the search gets there does too", async () => {
+      const { ana, ben, oldest, middle, count, settle } = await oldChat();
+      await ben.read(middle);
+      await ana.remove(oldest, "everyone");
+      await ana.say("new");
+      await settle();
+      expect(await count()).toBe(2001);
+    }, 30_000);
+
+    test("reading everything clears it", async () => {
+      const { ana, ben, count, settle } = await oldChat();
+      await ben.read(await ana.say("last"));
+      await settle();
+      expect(await count()).toBe(0);
+      await ana.say("new");
+      expect(await count()).toBe(1);
+    }, 30_000);
+  });
+
+  test("the chat stays in its place in the inbox while its preview is looked for", async () => {
+    const { t, ana, ben, seed, settle, join } = await longChat();
+    const cat = await join("cat");
+    await cat.follow(ana.id);
+    await ana.follow(cat.id);
+    await ben.say("oldest");
+    await cat.send(ana.id, "from cat");
+    await seed("ben", 1200, { hiddenFor: "ana" });
+    const last = await ben.say("last");
+    await ana.remove(last);
+    const names = async (unreadOnly = false) =>
+      (await ana.as.query(api.messages.inbox, { unreadOnly, ...page() })).page.map(
+        ({ person }) => person.username,
+      );
+    expect(await names()).toEqual(["ben", "cat"]);
+    expect(await names(true)).toEqual(["ben", "cat"]);
+    const [row] = await ana.inbox();
+    // Nothing of the deleted message.
+    expect(row).toMatchObject({ text: "", photo: false, outgoing: false, unread: 1 });
+    // Deleting it for both meanwhile doesn't lose the chat either.
+    await ben.remove(last, "everyone");
+    expect(await names()).toEqual(["ben", "cat"]);
+    await settle();
+    expect((await ana.inbox()).map(({ text }) => text)).toEqual(["from cat", "oldest"]);
+    expect(await t.run((ctx) => ctx.db.query("previewSearches").collect())).toEqual([]);
+  }, 30_000);
+
+  test("a chat that turns out to be empty leaves the inbox", async () => {
+    const { t, ana, ben, seed, settle } = await longChat();
+    await ana.remove(await ben.say("oldest"));
+    await seed("ben", 1200, { hiddenFor: "ana" });
+    await ana.remove(await ben.say("last"));
+    await settle();
+    expect(await ana.inbox()).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("previewSearches").collect())).toEqual([]);
+  }, 30_000);
+
   test("the preview is found behind thousands of long deleted messages", async () => {
     const { ana, ben, seed, settle } = await longChat();
     await ben.say("oldest");
@@ -614,18 +729,39 @@ describe("the client ID of a deleted message", () => {
     expect(JSON.stringify(await s.rows("deletedMessages"))).not.toContain("hello");
   });
 
-  test("still works for a photo the phone had to upload again", async () => {
+  test("still works for a photo sent again, whose upload is gone", async () => {
     const s = await setup();
-    const { id } = await s.ana.photo("look", "same");
+    const { id, mediaId } = await s.ana.photo("look", "same");
     await s.ana.remove(id, "everyone");
+    // Even if a new photo couldn't be uploaded or sent any more.
+    await s.ben.follow(s.ana.id, false);
     await s.settle();
-    // The first upload is gone, so the outbox makes another for the same message.
-    const again = await s.ana.upload("message", s.ben.id);
-    expect(await s.ana.say("look", { clientId: "same", mediaId: again })).toBe(id);
+    expect(await s.ana.say("look", { clientId: "same", mediaId })).toBe(id);
     await expect(s.ana.say("look", { clientId: "same" })).rejects.toThrow("differently");
     expect(await s.ben.texts()).toEqual([]);
     expect(await s.rows("media")).toEqual([]);
-    await s.settle();
     expect([...s.files]).toEqual([]);
   });
+
+  test.each(["with", "without"])(
+    "doesn't swallow another photo with the same caption, %s a digest",
+    async (digest) => {
+      const s = await setup();
+      const { id } = await s.ana.photo("look", "same");
+      await s.ana.remove(id, "everyone");
+      if (digest === "without")
+        await s.t.run(async (ctx) => {
+          const row = (await ctx.db.query("deletedMessages").first())!;
+          await ctx.db.patch("deletedMessages", row._id, { digest: undefined });
+        });
+      const other = await s.ana.upload("message", s.ben.id);
+      await expect(
+        s.ana.say("look", { clientId: "same", mediaId: other }),
+      ).rejects.toThrow("already sent differently");
+      await s.ana.say("look", { clientId: "new", mediaId: other });
+      await s.settle();
+      expect(await s.ben.texts()).toEqual(["look"]);
+      expect([...s.files]).toEqual([`codexgram/chat/${other}`]);
+    },
+  );
 });

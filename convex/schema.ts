@@ -146,7 +146,7 @@ export default defineSchema({
     .index("by_media", ["mediaId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),
 
-  // The next three are separate from `messages` for the same reason as the upload
+  // The next four are separate from `messages` for the same reason as the upload
   // tables above.
 
   /**
@@ -157,6 +157,28 @@ export default defineSchema({
   readMarks: defineTable({
     memberId: v.id("conversationMembers"),
     readAt: v.number(),
+    // Set while `readAt` is still being worked out from the count, newest first.
+    search: v.optional(
+      v.object({
+        // Everything from this time on is unread, and so are the newest `left`
+        // of those before it.
+        from: v.number(),
+        left: v.number(),
+        // What the member has read up to in the meantime.
+        readTo: v.number(),
+        // When messages before `from` were sent that have gone since. They're
+        // in `left` if they were unread.
+        gone: v.array(v.number()),
+      }),
+    ),
+  }).index("by_member", ["memberId"]),
+
+  /** Chats whose next preview is being looked for, after `messageId` went. */
+  previewSearches: defineTable({
+    memberId: v.id("conversationMembers"),
+    messageId: v.id("messages"),
+    // Everything from this time on has been looked at.
+    before: v.number(),
   }).index("by_member", ["memberId"]),
 
   /** Messages one member deleted for themselves. The other still sees them. */

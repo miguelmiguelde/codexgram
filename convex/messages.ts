@@ -120,40 +120,113 @@ const findMark = (ctx: QueryCtx, memberId: Id<"conversationMembers">) =>
     .withIndex("by_member", (q) => q.eq("memberId", memberId))
     .unique();
 
+type Mark = Pick<Doc<"readMarks">, "readAt" | "search">;
+
 async function setMark(
   ctx: MutationCtx,
   memberId: Id<"conversationMembers">,
-  readAt: number,
+  { readAt, search }: Mark,
 ) {
   const mark = await findMark(ctx, memberId);
-  if (mark) await ctx.db.patch("readMarks", mark._id, { readAt });
-  else await ctx.db.insert("readMarks", { memberId, readAt });
+  // Naming `search` removes a finished one.
+  if (mark) await ctx.db.patch("readMarks", mark._id, { readAt, search });
+  else await ctx.db.insert("readMarks", { memberId, readAt, search });
+}
+
+/** When the last message received before a time was sent. */
+async function lastBefore(
+  ctx: QueryCtx,
+  side: Doc<"conversationMembers">,
+  time: number,
+) {
+  const rows = await received(ctx, side, 0, time).order("desc").take(2);
+  return rows.find((row) => row._creationTime < time)?._creationTime ?? 0;
 }
 
 /**
- * The time up to which a member with unread messages has read everything. For a
- * chat from before these were stored, it's worked out from the count: the
- * unread ones are the newest that many.
+ * Takes the search for a member's read position one step back. The count is
+ * right before and after each step, whatever happens between them.
  */
-async function readUpTo(ctx: MutationCtx, side: Doc<"conversationMembers">) {
-  const mark = await findMark(ctx, side._id);
-  if (mark) return { readAt: mark.readAt, unread: side.unread };
-  let readAt = 0;
-  let unread = 0;
+async function searchMark(
+  ctx: MutationCtx,
+  side: Doc<"conversationMembers">,
+  search: NonNullable<Mark["search"]>,
+) {
+  const { readTo } = search;
+  let { from, left } = search;
+  let { unread } = side;
+  const gone = search.gone
+    .filter((time) => time > readTo)
+    .sort((a, b) => b - a);
+  // One that has gone was unread if the search gets to it with some left.
+  const passGone = (time: number) => {
+    while (left && gone.length && gone[0] > time) {
+      gone.shift();
+      left--;
+      unread--;
+    }
+  };
   let scanned = 0;
-  for await (const { _id, _creationTime } of received(ctx, side).order("desc")) {
-    const hidden = await isHidden(ctx, _id, side.profileId);
-    // Longer backlogs than this start over from here.
-    if (scanned++ === 2 * batch || (!hidden && unread === side.unread)) {
-      readAt = _creationTime;
+  let complete = true;
+  for await (const row of received(ctx, side, readTo, from).order("desc")) {
+    if (row._creationTime >= from) continue;
+    passGone(row._creationTime);
+    if (!left) break;
+    if (scanned++ === batch) {
+      complete = false;
       break;
     }
-    if (!hidden) unread++;
+    from = row._creationTime;
+    if (!(await isHidden(ctx, row._id, side.profileId))) left--;
   }
-  await setMark(ctx, side._id, readAt);
+  if (complete) passGone(readTo);
+  let mark: Mark;
+  if (!left) mark = { readAt: await lastBefore(ctx, side, from) };
+  else if (complete) {
+    // The rest has been read meanwhile, or never existed.
+    unread -= left;
+    mark = { readAt: readTo };
+  } else {
+    mark = { readAt: 0, search: { from, left, readTo, gone } };
+    await ctx.scheduler.runAfter(0, internal.messages.continueSearch, {
+      memberId: side._id,
+    });
+  }
+  await setMark(ctx, side._id, mark);
   if (unread !== side.unread)
     await ctx.db.patch("conversationMembers", side._id, { unread });
-  return { readAt, unread };
+  return { ...mark, unread };
+}
+
+export const continueSearch = internalMutation({
+  args: { memberId: v.id("conversationMembers") },
+  returns: v.null(),
+  handler: async (ctx, { memberId }) => {
+    const side = await ctx.db.get("conversationMembers", memberId);
+    const mark = await findMark(ctx, memberId);
+    if (side && mark?.search) await searchMark(ctx, side, mark.search);
+    return null;
+  },
+});
+
+/**
+ * Up to when a member with unread messages has read everything. In a chat from
+ * before this was stored, it's worked out from the count: the unread ones are
+ * the newest that many.
+ */
+async function readState(
+  ctx: MutationCtx,
+  side: Doc<"conversationMembers">,
+): Promise<Mark & { unread: number }> {
+  const mark = await findMark(ctx, side._id);
+  if (mark)
+    return { readAt: mark.readAt, search: mark.search, unread: side.unread };
+  return await searchMark(ctx, side, {
+    from: Infinity,
+    left: side.unread,
+    readTo: 0,
+    gone: [],
+  });
 }
 
 /** Marks everything received up to a time as read, in steps if it's a lot. */
@@ -163,18 +236,30 @@ async function readThrough(
   through: number,
 ) {
   if (!side.unread) return;
-  const { readAt, unread } = await readUpTo(ctx, side);
-  if (through <= readAt) return;
+  const { search, ...state } = await readState(ctx, side);
+  let { readAt, unread } = state;
+  if (search && through < search.from) {
+    // The search stops there, and takes off what it hasn't found by then.
+    const readTo = Math.max(search.readTo, through);
+    await setMark(ctx, side._id, { readAt, search: { ...search, readTo } });
+    return;
+  }
+  if (search) {
+    // All of those not found yet are older, so there's nothing left to find.
+    unread -= search.left;
+    readAt = await lastBefore(ctx, side, search.from);
+  } else if (through <= readAt) return;
   const rows = await received(ctx, side, readAt, through).take(batch);
-  let left = unread;
   for (const { _id } of rows)
-    if (!(await isHidden(ctx, _id, side.profileId))) left--;
+    if (!(await isHidden(ctx, _id, side.profileId))) unread--;
   const complete = rows.length < batch;
   // The count and the mark move together, so messages that arrive or go before
   // the next step are counted right.
-  await setMark(ctx, side._id, complete ? through : rows.at(-1)!._creationTime);
+  await setMark(ctx, side._id, {
+    readAt: complete ? through : rows.at(-1)!._creationTime,
+  });
   await ctx.db.patch("conversationMembers", side._id, {
-    unread: Math.max(left, 0),
+    unread: Math.max(unread, 0),
   });
   if (!complete)
     await ctx.scheduler.runAfter(0, internal.messages.continueReading, {
@@ -193,16 +278,24 @@ export const continueReading = internalMutation({
   },
 });
 
+const findSearch = (ctx: QueryCtx, memberId: Id<"conversationMembers">) =>
+  ctx.db
+    .query("previewSearches")
+    .withIndex("by_member", (q) => q.eq("memberId", memberId))
+    .unique();
+
 /**
  * Replaces a member's preview, which is about to go, with the newest message
  * before it that they can still see. If they deleted very many in a row it
- * takes several steps, and the chat isn't in their inbox until it's found.
+ * takes several steps, and the inbox shows the chat without a preview.
  */
 async function findPreview(
   ctx: MutationCtx,
   side: Doc<"conversationMembers">,
   before: number,
 ) {
+  const memberId = side._id;
+  const search = await findSearch(ctx, memberId);
   const older = ctx.db
     .query("messages")
     .withIndex("by_conversation", (q) =>
@@ -210,54 +303,57 @@ async function findPreview(
     )
     .order("desc");
   let scanned = 0;
+  // Nothing left, which the inbox skips until the next message.
+  let changes: Partial<Doc<"conversationMembers">> = { lastMessageAt: -1 };
   for await (const { _id, _creationTime } of older) {
     if (!(await isHidden(ctx, _id, side.profileId))) {
-      await ctx.db.patch("conversationMembers", side._id, {
-        lastMessageId: _id,
-        lastMessageAt: _creationTime,
-      });
-      return;
+      changes = { lastMessageId: _id, lastMessageAt: _creationTime };
+      break;
     }
-    if (++scanned === batch) {
-      await ctx.scheduler.runAfter(0, internal.messages.continuePreview, {
-        memberId: side._id,
-        replacing: side.lastMessageId,
-        before: _creationTime,
-      });
-      return;
-    }
+    if (++scanned < batch) continue;
+    const state = {
+      memberId,
+      messageId: side.lastMessageId,
+      before: _creationTime,
+    };
+    if (search) await ctx.db.replace("previewSearches", search._id, state);
+    else await ctx.db.insert("previewSearches", state);
+    await ctx.scheduler.runAfter(0, internal.messages.continuePreview, {
+      memberId,
+    });
+    return;
   }
-  // Nothing left, which `inbox` skips until the next message.
-  await ctx.db.patch("conversationMembers", side._id, { lastMessageAt: -1 });
+  if (search) await ctx.db.delete("previewSearches", search._id);
+  await ctx.db.patch("conversationMembers", memberId, changes);
 }
 
 export const continuePreview = internalMutation({
-  args: {
-    memberId: v.id("conversationMembers"),
-    replacing: v.id("messages"),
-    before: v.number(),
-  },
+  args: { memberId: v.id("conversationMembers") },
   returns: v.null(),
-  handler: async (ctx, { memberId, replacing, before }) => {
+  handler: async (ctx, { memberId }) => {
+    const search = await findSearch(ctx, memberId);
+    if (!search) return null;
     const side = await ctx.db.get("conversationMembers", memberId);
-    // Otherwise a newer message has become the preview.
-    if (side?.lastMessageId === replacing) await findPreview(ctx, side, before);
+    if (side?.lastMessageId === search.messageId)
+      await findPreview(ctx, side, search.before);
+    // A newer message has become the preview.
+    else await ctx.db.delete("previewSearches", search._id);
     return null;
   },
 });
 
 /** Tells apart two messages sent with the same client ID, without the text. */
 async function digestOf(
-  { messageId, text, photo }: {
+  { messageId, text, mediaId }: {
     messageId: Id<"messages">;
     text: string;
-    photo: boolean;
+    mediaId?: Id<"media">;
   },
 ) {
   const bytes = await crypto.subtle.digest(
     "SHA-256",
     // The ID keeps equal messages from having equal digests.
-    new TextEncoder().encode(JSON.stringify([messageId, photo, text])),
+    new TextEncoder().encode(JSON.stringify([messageId, mediaId ?? false, text])),
   );
   return Array.from(new Uint8Array(bytes), (byte) =>
     byte.toString(16).padStart(2, "0"),
@@ -266,6 +362,7 @@ async function digestOf(
 
 const inboxRow = v.object({
   person: profileView,
+  // Empty without a photo while the next preview is being looked for.
   text: v.string(),
   photo: v.boolean(),
   outgoing: v.boolean(),
@@ -301,23 +398,32 @@ export const inbox = query({
     const { profile } = viewsFor(ctx, viewer._id);
     const rows = await Promise.all(
       result.page.map(async (side) => {
-        const [person, last, mutual] = await Promise.all([
+        const [person, newest, mutual] = await Promise.all([
           profile(side.otherId),
           ctx.db.get("messages", side.lastMessageId),
           areMutual(ctx, viewer._id, side.otherId),
         ]);
-        // Only while the next preview is still being looked for.
-        if (!last || (await isHidden(ctx, last._id, viewer._id))) return null;
+        const last =
+          newest && !(await isHidden(ctx, newest._id, viewer._id))
+            ? newest
+            : null;
+        // Without one, the next preview is still being looked for, or there's
+        // nothing left.
+        if (
+          !last &&
+          (await findSearch(ctx, side._id))?.messageId !== side.lastMessageId
+        )
+          return null;
         const rooms = mutual
           ? await presence.listUser(ctx, side.otherId, true, 1)
           : [];
         return (
           person && {
             person,
-            text: last.text,
-            photo: !!last.mediaId,
-            outgoing: last.senderId === viewer._id,
-            createdAt: last._creationTime,
+            text: last?.text ?? "",
+            photo: !!last?.mediaId,
+            outgoing: last?.senderId === viewer._id,
+            createdAt: last?._creationTime ?? side.lastMessageAt,
             unread: side.unread,
             online: rooms.length > 0,
           }
@@ -534,21 +640,13 @@ export const send = mutation({
     if (deleted) {
       const side = await findSide(ctx, viewer._id, to);
       const { messageId, digest } = deleted;
-      if (
-        deleted.conversationId !== side?.conversationId ||
-        (digest &&
-          digest !== (await digestOf({ messageId, text, photo: !!mediaId })))
-      )
+      const same = digest
+        ? digest === (await digestOf({ messageId, text, mediaId }))
+        : // From before digests. Its own photo went with it, so one that's still
+          // there is another.
+          !(mediaId && (await ctx.db.get("media", mediaId)));
+      if (deleted.conversationId !== side?.conversationId || !same)
         throw new ConvexError("This message was already sent differently.");
-      // The phone uploads the photo again when the first one is gone.
-      const again = mediaId && (await ctx.db.get("media", mediaId));
-      if (
-        again &&
-        again.ownerId === viewer._id &&
-        again.purpose === "message" &&
-        again.status !== "attached"
-      )
-        await discardUnused(ctx, mediaId);
       return messageId;
     }
 
@@ -580,7 +678,7 @@ export const send = mutation({
     // Nothing was unread, so everything up to the message before this one is read.
     if (theirs && !theirs.unread) {
       const previous = await received(ctx, theirs).order("desc").first();
-      await setMark(ctx, theirs._id, previous?._creationTime ?? 0);
+      await setMark(ctx, theirs._id, { readAt: previous?._creationTime ?? 0 });
     }
     const conversationId =
       mine?.conversationId ?? (await ctx.db.insert("conversations", {}));
@@ -614,7 +712,7 @@ export const send = mutation({
         otherId: viewer._id,
         unread: 1,
       });
-      await setMark(ctx, memberId, 0);
+      await setMark(ctx, memberId, { readAt: 0 });
     }
     return lastMessageId;
   },
@@ -630,8 +728,15 @@ async function leaveOut(
   message: Doc<"messages">,
 ) {
   if (side.unread && message.senderId !== side.profileId) {
-    const { readAt, unread } = await readUpTo(ctx, side);
-    if (message._creationTime > readAt)
+    const sentAt = message._creationTime;
+    const { readAt, search, unread } = await readState(ctx, side);
+    if (search && sentAt < search.from)
+      // Whether it was unread turns out when the search gets there.
+      await setMark(ctx, side._id, {
+        readAt,
+        search: { ...search, gone: [...search.gone, sentAt] },
+      });
+    else if (search || sentAt > readAt)
       await ctx.db.patch("conversationMembers", side._id, {
         unread: Math.max(unread - 1, 0),
       });
@@ -666,7 +771,7 @@ async function erase(ctx: MutationCtx, message: Doc<"messages">) {
     digest: await digestOf({
       messageId,
       text: message.text,
-      photo: !!message.mediaId,
+      mediaId: message.mediaId,
     }),
   });
   // Queued in the same transaction, and retried until Cloudinary confirms it.

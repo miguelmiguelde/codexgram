@@ -193,7 +193,7 @@ function Row({
   const { person, text, photo, outgoing, createdAt, unread, online } = row;
   const time = inboxTime(createdAt, now);
   const today = daysBetween(createdAt, now) <= 0;
-  const preview = (outgoing ? "You: " : "") + (photo ? "📷 " : "") + (text || "Photo");
+  const preview = (outgoing ? "You: " : "") + (photo ? `📷 ${text || "Photo"}` : text);
   return (
     <Pressable
       testID={`conversation-${person.id}`}

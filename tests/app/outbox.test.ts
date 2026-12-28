@@ -106,12 +106,44 @@ describe("outbox", () => {
     expect(delivered[0].mediaId).toBe("media1");
   });
 
+  test("a photo that may have arrived is offered again before another upload", async () => {
+    const { queue, server, delivered } = setup();
+    server.deliver.mockRejectedValueOnce(new Error("offline"));
+    await queue.send(bob, "photo", photo);
+    const { clientId, mediaId } = queue.getState().items[0];
+    // It did arrive, and was deleted. Only the server can tell, by the same photo.
+    server.verify.mockRejectedValue(expired());
+    server.upload.mockRejectedValue(new Error("no longer following"));
+    await queue.retry(clientId);
+    expect(delivered).toEqual([{ clientId, to: bob, text: "photo", mediaId }]);
+    expect(server.upload).toHaveBeenCalledTimes(1);
+    expect(queue.getState().items).toEqual([]);
+  });
+
+  test("one that didn't arrive and ran out is uploaded and checked again", async () => {
+    const { queue, server, delivered } = setup();
+    server.deliver
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(expired());
+    await queue.send(bob, "photo", photo);
+    // The new upload can't be checked at first, so it isn't offered unchecked.
+    server.verify.mockRejectedValueOnce(new Error("busy"));
+    const { clientId } = queue.getState().items[0];
+    await queue.retry(clientId);
+    expect(delivered).toEqual([]);
+    expect(queue.getState().items[0]).toMatchObject({ mediaId: "media2" });
+    await queue.retry(clientId);
+    expect(server.verify.mock.lastCall).toEqual(["media2"]);
+    expect(delivered).toMatchObject([{ clientId, mediaId: "media2" }]);
+    expect(server.upload).toHaveBeenCalledTimes(2);
+  });
+
   test("an expired photo is uploaded again under the same ID", async () => {
     const { queue, server, delivered } = setup();
     server.deliver.mockRejectedValueOnce(new Error("down"));
     await queue.send(bob, "", photo);
     const { clientId } = queue.getState().items[0];
-    server.verify.mockRejectedValueOnce(expired());
+    server.deliver.mockRejectedValueOnce(expired());
     await queue.retry(clientId);
     expect(server.upload).toHaveBeenCalledTimes(2);
     expect(delivered).toEqual([
