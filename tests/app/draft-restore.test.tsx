@@ -396,3 +396,52 @@ test("a restart halfway through the recovery loses nothing, and repeats nothing"
   expect(find("held-draft")).toBe(null);
   expect(await send()).toEqual({ text: "old caption", photos: old });
 });
+
+test("photos that couldn't be read are asked for again, with the message back", async () => {
+  await interruptA(3);
+  phone.unreadable = "thrown";
+  await start();
+  await turn("active");
+  await pass(2000);
+  expect(alert.mock.calls).toEqual([
+    ["Your photos weren’t added", expect.stringContaining("choose them again")],
+  ]);
+  expect(text()).toBe("old caption");
+  expect(previews()).toBe(2);
+  // Not once more after coming back.
+  await turn("background");
+  await turn("active");
+  await pass(5000);
+  expect(alert).toHaveBeenCalledTimes(1);
+});
+
+test("a gallery that was just closed brings back the message without a warning", async () => {
+  await interruptA(3);
+  phone.pending = null;
+  await start();
+  await turn("active");
+  await pass(2000);
+  expect(text()).toBe("old caption");
+  expect(previews()).toBe(2);
+  expect(alert).not.toHaveBeenCalled();
+});
+
+test("photos the open gallery fails to hand over are asked for again", async () => {
+  await start();
+  await turn("active");
+  await pass(5000);
+  await type("caption");
+  phone.gallery.mockRejectedValueOnce(new Error("Failed to write a file"));
+  await tap("chat-gallery");
+  await pass(1);
+  expect(alert.mock.calls).toEqual([
+    ["Nothing was added", expect.stringContaining("choose it again")],
+  ]);
+  expect(text()).toBe("caption");
+  // The next try works as usual.
+  phone.gallery.mockReset().mockResolvedValueOnce({ assets: photos("new", 2) });
+  await tap("chat-gallery");
+  await pass(1);
+  expect(previews()).toBe(2);
+  expect(alert).toHaveBeenCalledTimes(1);
+});

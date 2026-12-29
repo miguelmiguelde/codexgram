@@ -10,6 +10,17 @@ const newPhone = () => ({
   camera: vi.fn(),
   /** Holds back changes to the secure store. */
   storing: undefined as ((key: string) => Promise<void> | undefined) | undefined,
+  /** Holds back what's written to a file. */
+  writing: undefined as ((name: string) => Promise<void> | undefined) | undefined,
+  /**
+   * Whether the phone says it wrote a file, or a key in the store, but didn't.
+   * The store even reads it back until the app closes, and a file is cut short.
+   */
+  pretends: undefined as ((name: string) => boolean) | undefined,
+  /** What the store really has on the disk, where that's different. */
+  onDisk: new Map<string, string | undefined>(),
+  /** Android has something the member chose, but it can't be read. */
+  unreadable: undefined as "thrown" | "returned" | undefined,
   /** Whether the phone fails to do this with a file, or a key in the store. */
   fails: undefined as ((what: Step, name: string) => boolean) | undefined,
 });
@@ -31,9 +42,21 @@ export function resetPhone() {
   phone.files.clear();
   phone.pending = null;
   phone.storing = undefined;
+  phone.writing = undefined;
+  phone.pretends = undefined;
+  phone.onDisk.clear();
+  phone.unreadable = undefined;
   phone.fails = undefined;
   phone.gallery.mockReset().mockImplementation(never);
   phone.camera.mockReset().mockImplementation(never);
+}
+
+/** The app's process ends, and with it what never reached the disk. */
+export function endProcess() {
+  for (const [key, value] of phone.onDisk)
+    if (value === undefined) phone.secure.delete(key);
+    else phone.secure.set(key, value);
+  phone.onDisk.clear();
 }
 
 /** A photo the picker copied into the app's cache. */
@@ -48,6 +71,9 @@ export const secureStore = {
   setItemAsync: async (key: string, value: string) => {
     await phone.storing?.(key);
     attempt("write", key);
+    if (!phone.pretends?.(key)) phone.onDisk.delete(key);
+    else if (!phone.onDisk.has(key))
+      phone.onDisk.set(key, phone.secure.get(key));
     phone.secure.set(key, value);
   },
   getItemAsync: async (key: string) => {
@@ -57,6 +83,7 @@ export const secureStore = {
   deleteItemAsync: async (key: string) => {
     await phone.storing?.(key);
     attempt("delete", key);
+    phone.onDisk.delete(key);
     phone.secure.delete(key);
   },
 };
@@ -76,6 +103,9 @@ class File {
     return phone.files.get(this.uri)!.modifiedAt;
   }
   async write(text: string) {
+    const name = this.uri.split("/").at(-1)!;
+    await phone.writing?.(name);
+    if (phone.pretends?.(name)) text = text.slice(0, text.length / 2);
     // As on a phone, which empties the file first.
     if (phone.fails) phone.files.set(this.uri, { text: "", modifiedAt: 0 });
     attempt("write", this.uri);
@@ -126,5 +156,13 @@ export const imagePicker = {
   launchImageLibraryAsync: () => phone.gallery(),
   launchCameraAsync: () => phone.camera(),
   requestCameraPermissionsAsync: async () => ({ granted: true }),
-  getPendingResultAsync: async () => phone.pending,
+  getPendingResultAsync: async () => {
+    const how = phone.unreadable;
+    if (!how) return phone.pending;
+    // Android forgets it before it's read.
+    phone.unreadable = undefined;
+    phone.pending = null;
+    if (how === "thrown") throw new Error("Failed to read a file");
+    return { code: "ERR_FAILED_TO_READ_FILE", message: "Failed to read a file" };
+  },
 };

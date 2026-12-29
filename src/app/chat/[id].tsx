@@ -151,6 +151,11 @@ function Chat({ id }: { id: string | null }) {
         "Your photo wasn’t added",
         "Android closed Codexgram while the camera was open. If you took a photo, take it again or choose one from your gallery.",
       );
+    if (rescued.isLost)
+      Alert.alert(
+        "Your photos weren’t added",
+        "Android closed Codexgram while you were adding them, and they couldn’t be read after that. Please choose them again.",
+      );
     takeRecovered();
   }, [rescued, takeRecovered]);
   const disabled = !draft.trim() && !photos.length;

@@ -69,14 +69,17 @@ export async function updateRecovered(
   const last = await current();
   const next = files().find(({ uri }) => uri !== last?.file.uri)!;
   try {
-    if (last || list.length)
-      await next.write(
-        JSON.stringify({
-          number: (last?.number ?? 0) + 1,
-          isChecked: true,
-          list,
-        }),
-      );
+    if (last || list.length) {
+      const text = JSON.stringify({
+        number: (last?.number ?? 0) + 1,
+        isChecked: true,
+        list,
+      });
+      await next.write(text);
+      // The other copies are deleted after this, so it has to be all there.
+      if ((await next.text()) !== text)
+        throw new Error("The list wasn't stored completely");
+    }
   } catch (error) {
     if (list.length) throw error;
     // Without room for an empty list, no list will do.

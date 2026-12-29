@@ -1,6 +1,6 @@
 import { router } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { Alert, AppState } from "react-native";
 import { currentChoice, isRecoveryPutOff, type Choice } from "./picker-lock";
 import { recoverPhoto, takeRecovered, type Photo } from "./picker";
 import type { Interrupted } from "./picker-purpose";
@@ -72,6 +72,19 @@ export function useRecoveredPhoto(
         return;
       }
       const { id, purpose, photos } = found;
+      // A chat tells it itself, and gets its message back. The others have
+      // nothing to show without a photo.
+      if (found.isLost && purpose.kind !== "chat") {
+        Alert.alert(
+          "Your photo wasn’t added",
+          "Android closed Codexgram while you were choosing it, and it couldn’t be read after that. Please choose it again.",
+        );
+        await takeRecovered(id).catch(() => {});
+        busy.current = false;
+        postponed.current ??= { interrupted: null };
+        resume();
+        return;
+      }
       unfinished.current = id;
       setRecovered(found);
       if (purpose.kind === "post") onPost(photos[0]);

@@ -8,6 +8,7 @@ import { FeedSessionProvider, useFeedSession } from "@/feed/FeedSession";
 import type { Photo, PickerPurpose } from "@/photos/picker";
 import { phone, photo, resetPhone } from "./phone";
 
+const alert = vi.fn();
 /** The real picker, recovery and feed session, with the profile's editor. */
 const app = vi.hoisted(() => ({
   currentState: "active",
@@ -19,7 +20,7 @@ const app = vi.hoisted(() => ({
 }));
 vi.mock("react-native", async () =>
   (await import("./react-native")).reactNative({
-    alert: () => {},
+    alert: (...args) => alert(...args),
     os: "android",
     appState: app,
   }),
@@ -141,6 +142,7 @@ beforeEach(() => {
   hasChat = true;
   inChat = [];
   navigate.mockReset();
+  alert.mockReset();
   publish.mockReset();
   document.body.innerHTML = "<div></div>";
   root = createRoot(document.body.firstElementChild!);
@@ -228,3 +230,23 @@ test("a second chat waits until the first has its message", async () => {
   expect(inChat).toEqual(["cat", "bob"]);
   expect(navigate.mock.calls).toEqual([[toChat("cat")], [toChat("bob")]]);
 });
+
+test.each(["post", "avatar"] as const)(
+  "a photo for a %s that couldn't be read is asked for again, once",
+  async (kind) => {
+    await interrupted(chat("bob"), { kind, userId: "u1" });
+    phone.unreadable = "thrown";
+    await start();
+    await pass(1);
+    expect(alert.mock.calls).toEqual([
+      ["Your photo wasn’t added", expect.stringContaining("choose it again")],
+    ]);
+    // No editor without a photo, and the chat isn't kept waiting.
+    expect(find("post-sheet")).toBe(null);
+    expect(find("editor")).toBe(null);
+    expect(navigate.mock.calls).toEqual([[toChat("bob")]]);
+    await comeBack();
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(phone.secure.size).toBe(0);
+  },
+);

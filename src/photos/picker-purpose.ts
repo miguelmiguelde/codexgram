@@ -26,6 +26,11 @@ export type Interrupted = {
    * on this phone are. The member is asked for it again.
    */
   retake?: true;
+  /**
+   * Something was chosen, but the phone couldn't read it, and Android hands it
+   * over only once. The member is asked to choose it again.
+   */
+  isLost?: true;
 };
 
 export const isEmpty = ({ text, photos }: Unsent) =>
@@ -99,6 +104,7 @@ export function parseRecovered(list: any[]): Interrupted[] {
       photos: found.photos,
       draft,
       ...(one.retake === true && { retake: true as const }),
+      ...(one.isLost === true && { isLost: true as const }),
     };
   });
 }
@@ -158,7 +164,7 @@ export function choiceId(saved: string): string {
     const saves = JSON.parse(saved);
     if (typeof saves.choice === "string") return saves.choice;
     // Added after it was saved, so they don't say which one it is.
-    const { chosen: _, tries: __, ...rest } = saves;
+    const { chosen: _, tries: __, lost: ___, ...rest } = saves;
     return JSON.stringify(rest);
   } catch {
     return saved;
@@ -175,7 +181,16 @@ export function chosenPhotos(saved: string) {
   }
 }
 
-/** The same from the file that stands in for the record. Null if it's for another. */
+/** Whether something was chosen that couldn't be read. */
+export function isLostChoice(saved: string) {
+  try {
+    return JSON.parse(saved).lost === true;
+  } catch {
+    return false;
+  }
+}
+
+/** The same photos from the file that stands in for the record. Null if it's for another. */
 export function parseHandedOver(saved: string, id: string, userId: string) {
   try {
     const { choice, userId: by } = JSON.parse(saved);
