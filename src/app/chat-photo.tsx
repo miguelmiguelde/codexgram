@@ -1,48 +1,156 @@
 import { useOutbox } from "@/chat/Outbox";
-import { PhotoViewer } from "@/feed/PhotoViewer";
-import { useMemberPhoto } from "@/photos/MemberPhoto";
+import {
+  around,
+  photoKey,
+  photoTimeline,
+  type Place,
+  type TimelinePhoto,
+} from "@/chat/photo-timeline";
+import { useDeleteMessage } from "@/chat/use-delete-message";
+import { PhotoViewer, type ViewerPhoto } from "@/feed/PhotoViewer";
 import { routeId } from "@/route-id";
-import { useQuery } from "convex/react";
-import { useLocalSearchParams } from "expo-router";
-import { useEffect } from "react";
+import { useLoadUntil } from "@/use-load-until";
+import { usePaginatedQuery } from "convex/react";
+import { router, useLocalSearchParams } from "expo-router";
+import { useEffect, useState } from "react";
 import { api } from "../../convex/_generated/api";
 
-/** `message` once it's delivered, `client` for one sent from this phone. */
+// How many photos to have ready on each side, and messages to load at a time.
+const ahead = 3;
+const pageSize = 15;
+
+/**
+ * Swipes through the photos of the chat with `chat`, starting at one of them:
+ * `message` once it's delivered, `client` for one sent from this phone, and
+ * `position` for which of its photos, from 0.
+ */
 export default function ChatPhotoViewer() {
-  const params = useLocalSearchParams<{ message?: string; client?: string }>();
-  const { items, sentPhotos, delivered, forgetPhoto, hold } = useOutbox();
-  const client = typeof params.client === "string" ? params.client : "";
-  // The outbox only remembers the latest photos, and this one while it's open.
-  useEffect(() => hold(client), [hold, client]);
-  // One opened while sending gets its message once that's delivered.
-  const message = routeId(params.message) ?? routeId(delivered[client]);
-  // Without its file, it can be shown as soon as it arrives.
-  const sending = items.some((item) => item.clientId === client && !item.error);
-  // Either member can delete it while it's open, and this phone has a copy.
-  const deleted =
-    useQuery(api.messages.hasPhoto, message ? { messageId: message } : "skip") ===
-    false;
-  const local: string | undefined = sentPhotos[client];
-  const remote = useMemberPhoto(
-    local || !message ? undefined : `/chat-photos/${message}/full`,
+  const params = useLocalSearchParams<{
+    chat?: string;
+    message?: string;
+    client?: string;
+    position?: string;
+  }>();
+  // Loading starts here and goes both ways, so an old photo opens at once.
+  const [opened] = useState(() => ({
+    chat: routeId(params.chat),
+    message: routeId(params.message) ?? undefined,
+    client: typeof params.client === "string" ? params.client : undefined,
+    position: Number(params.position) || 0,
+  }));
+  const { chat, message, client } = opened;
+  const { items, sentPhotos, forgetPhoto, hold } = useOutbox();
+  const older = usePaginatedQuery(
+    api.messages.photos,
+    chat ? { profileId: chat, from: message, direction: "older" } : "skip",
+    { initialNumItems: pageSize },
   );
-  const source = local ?? remote.source;
+  // One that's still being sent is the newest, or close to it.
+  const newer = usePaginatedQuery(
+    api.messages.photos,
+    chat && message
+      ? { profileId: chat, from: message, direction: "newer" }
+      : "skip",
+    { initialNumItems: pageSize },
+  );
+  const atStart = older.status === "Exhausted";
+  const atEnd = !message || newer.status === "Exhausted";
+  const { photos, apart } = photoTimeline(
+    { older: older.results, newer: newer.results, atStart, atEnd },
+    items.filter((item) => item.to === chat),
+    client,
+  );
+
+  const [current, setCurrent] = useState(() =>
+    photoKey({ messageId: message, clientId: client }, opened.position),
+  );
+  // Where each photo is, or was before it was deleted.
+  const [places, setPlaces] = useState<Readonly<Record<string, Place>>>({});
+  const moved = photos.filter(
+    ({ key, createdAt }) => places[key]?.createdAt !== createdAt,
+  );
+  if (moved.length)
+    setPlaces({
+      ...places,
+      ...Object.fromEntries(
+        moved.map(({ key, createdAt, position }) => [
+          key,
+          { createdAt, position },
+        ]),
+      ),
+    });
+  const place: Place | undefined = places[current];
+  const { item, before, after } = around(photos, current, place);
+  const previous = photos.at(before - 1);
+  const next = photos.at(photos.length - after);
+  // One that isn't there at all is no reason to go through the whole chat.
+  const found = !!item || !!place;
+  // Loading back from the newest is also what leads to the photos after one
+  // that's apart, however many of its own message come before it.
+  useLoadUntil(older, found && (apart || before < ahead), pageSize);
+  useLoadUntil(newer, found && after < ahead, pageSize);
+
+  // The outbox only remembers the latest photos, and the open one.
+  const held = item?.clientId ?? client ?? "";
+  useEffect(() => hold(held), [hold, held]);
+
+  const askDelete = useDeleteMessage();
+  // After deleting the open photo, go on to the one that takes its place.
+  const [deleted, setDeleted] = useState<string>();
+  const leaving = deleted === current && !item;
+  // Only back once it's certain that nothing newer is left to load.
+  const neighbor = after ? next : atEnd && before ? previous : undefined;
+  if (leaving && neighbor) setCurrent(neighbor.key);
+  const close = leaving && !neighbor && atStart && atEnd;
+  useEffect(() => {
+    if (!close) return;
+    if (router.canGoBack()) router.back();
+    else router.replace("/messages");
+  }, [close]);
+
+  const show = (photo: TimelinePhoto): ViewerPhoto => {
+    const { key, clientId = "", position, ratio, label, message } = photo;
+    const local: string | undefined = sentPhotos[clientId]?.[position];
+    return {
+      key,
+      ratio,
+      label,
+      cachePolicy: "memory",
+      source:
+        local ??
+        (message
+          ? `/chat-photos/${message.id}/full/${position}`
+          : // Without its file, it can be shown as soon as it arrives.
+            photo.failed
+            ? null
+            : undefined),
+      onError: local ? () => forgetPhoto(clientId) : undefined,
+    };
+  };
+  const loading = !!chat && !found && older.status === "LoadingFirstPage";
+  const delivered = item?.message;
   return (
     <PhotoViewer
       fallback="/messages"
       photo={
-        deleted || remote.failed || (!local && !message && !sending)
-          ? null
-          : source
-            ? {
-                source,
-                label: "Photo",
-                // Corrected as soon as the photo loads.
-                ratio: 1,
-                cachePolicy: "memory",
-                onError: local ? () => forgetPhoto(client) : remote.onError,
-              }
-            : undefined
+        item
+          ? show(item)
+          : {
+              key: current,
+              // Deleted, by either member, or never there.
+              source: loading || leaving ? undefined : null,
+              label: "Photo",
+              ratio: 1,
+              cachePolicy: "memory",
+            }
+      }
+      previous={before && previous ? show(previous) : undefined}
+      next={after && next ? show(next) : undefined}
+      onStep={setCurrent}
+      onDelete={
+        delivered &&
+        (() =>
+          askDelete(delivered, item.position, () => setDeleted(current)))
       }
     />
   );

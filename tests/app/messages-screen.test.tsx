@@ -81,6 +81,7 @@ test("a chat whose preview is still being looked for has none, not a photo", asy
     person: { id: "b", username: "ben" },
     text: "",
     photo: false,
+    photoCount: 0,
     outgoing: false,
     createdAt: 0,
     unread: 1,
@@ -91,5 +92,8 @@ test("a chat whose preview is still being looked for has none, not a photo", asy
     return document.querySelector("[aria-label]")!.getAttribute("aria-label");
   };
   expect(await label(row)).toMatch(/^ben, 1 unread, [^,]*$/);
-  expect(await label({ ...row, photo: true })).toContain("📷 Photo");
+  expect(await label({ ...row, photo: true, photoCount: 1 })).toContain("📷 Photo");
+  const several = { ...row, photo: true, photoCount: 3 };
+  expect(await label(several)).toContain("📷 3 photos");
+  expect(await label({ ...several, text: "trip" })).toContain("📷 trip");
 });

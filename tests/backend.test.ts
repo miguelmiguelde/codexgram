@@ -297,6 +297,21 @@ describe("an interrupted move of old photos", () => {
     expect(String(log.mock.calls)).not.toContain("cloudinary.com");
   });
 
+  test("leaves none behind if the move finishes long after that", async () => {
+    const { t, ana, id, files, newFile } = await interrupted();
+    files.clear();
+    await ana.as.mutation(api.posts.remove, { id });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    vi.advanceTimersByTime(24 * HOUR);
+    files.add(newFile);
+    await t.mutation(internal.media.sweepDeletions);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect([...files]).toEqual([]);
+    expect(
+      await t.run((ctx) => ctx.db.query("mediaDeletions").collect()),
+    ).toEqual([]);
+  });
+
   test("leaves no file behind when the post is deleted", async () => {
     const { t, ana, id, files, newFile } = await interrupted();
     expect([...files]).toEqual([newFile]);

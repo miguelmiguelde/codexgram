@@ -18,7 +18,10 @@ export function fakeCloudinary() {
   const files = new Set<string>();
   const calls: { method: string; id: string }[] = [];
   /** Return a response to override the usual answer. */
-  const rules: ((method: string, id: string) => Response | undefined)[] = [];
+  const rules: ((
+    method: string,
+    id: string,
+  ) => Response | Promise<Response> | undefined)[] = [];
   const details = { width: 1200, height: 800, version: 7 };
   vi.stubGlobal(
     "fetch",
@@ -50,9 +53,17 @@ export function fakeCloudinary() {
   return { files, calls, rules };
 }
 
-export function backend({ transactionLimits = false } = {}) {
+export function backend({
+  transactionLimits = false,
+  /** Replaces files of the backend. Loaded anew for every function call. */
+  replaced = {} as typeof modules,
+} = {}) {
   const cloudinary = fakeCloudinary();
-  const t = convexTest({ schema, modules, transactionLimits });
+  const t = convexTest({
+    schema,
+    modules: { ...modules, ...replaced },
+    transactionLimits,
+  });
   rateLimiter.register(t);
   presence.register(t);
   let sent = 0;
@@ -100,7 +111,11 @@ export function backend({ transactionLimits = false } = {}) {
       send(
         to: Id<"profiles">,
         text: string,
-        extra: { mediaId?: Id<"media">; clientId?: string } = {},
+        extra: {
+          mediaId?: Id<"media">;
+          mediaIds?: Id<"media">[];
+          clientId?: string;
+        } = {},
       ) {
         vi.advanceTimersByTime(5);
         return as.mutation(api.messages.send, {

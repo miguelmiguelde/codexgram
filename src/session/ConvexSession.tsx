@@ -13,7 +13,7 @@ import { ActivityIndicator, View } from "react-native";
 import { config } from "@/config";
 import { sessionEnded } from "./cleanup";
 import { SessionClient } from "./client";
-import { cleanupPending, clearMemberData } from "./member-data";
+import { clearMemberData, finishClearing } from "./member-data";
 import {
   createTokenFetcher,
   expiry,
@@ -56,7 +56,7 @@ function useConvexLogin() {
 
 /** Gives every sign-in session its own Convex connection and app state. */
 export function ConvexSession({ children }: { children: ReactNode }) {
-  const { isLoaded, sessionId } = useAuth();
+  const { isLoaded, sessionId, userId } = useAuth();
   const previous = useRef<string | null | undefined>(undefined);
 
   // The one place that notices every way a session can end: signing out,
@@ -66,11 +66,8 @@ export function ConvexSession({ children }: { children: ReactNode }) {
     const was = previous.current;
     previous.current = sessionId ?? null;
     if (sessionEnded(was, sessionId)) clearMemberData();
-    else if (was === undefined)
-      cleanupPending().then((pending) => {
-        if (pending) clearMemberData();
-      });
-  }, [isLoaded, sessionId]);
+    else if (was === undefined && userId) finishClearing(userId);
+  }, [isLoaded, sessionId, userId]);
 
   if (!isLoaded) return <Loading />;
   return (

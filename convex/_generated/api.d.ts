@@ -19,6 +19,7 @@ import type * as model_cloudinary from "../model/cloudinary.js";
 import type * as model_errors from "../model/errors.js";
 import type * as model_follows from "../model/follows.js";
 import type * as model_limits from "../model/limits.js";
+import type * as model_photos from "../model/photos.js";
 import type * as model_search from "../model/search.js";
 import type * as model_viewer from "../model/viewer.js";
 import type * as model_views from "../model/views.js";
@@ -44,6 +45,7 @@ declare const fullApi: ApiFromModules<{
   "model/errors": typeof model_errors;
   "model/follows": typeof model_follows;
   "model/limits": typeof model_limits;
+  "model/photos": typeof model_photos;
   "model/search": typeof model_search;
   "model/viewer": typeof model_viewer;
   "model/views": typeof model_views;

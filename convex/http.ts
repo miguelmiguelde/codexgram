@@ -9,21 +9,27 @@ const refuse = (status: number) =>
 
 /**
  * Answers `/<kind>/<id>/<size>` with a photo, from the first address `find`
- * returns that has it. None means the caller may not see it. Every request needs the member's sign-in token, so a copied link is
- * useless. Anyone else gets the same answer as for a photo that doesn't exist.
+ * returns that has it. None means the caller may not see it. Every request
+ * needs the member's sign-in token, so a copied link is useless. Anyone else
+ * gets the same answer as for a photo that doesn't exist.
  *
  * There are no CORS headers on purpose. Web is outside v1 (see PLAN.md), and
  * the phone apps don't need them.
  */
 const photos = (
-  find: (ctx: ActionCtx, id: string, size: string) => Promise<string[]>,
+  find: (
+    ctx: ActionCtx,
+    id: string,
+    size: string,
+    position?: string,
+  ) => Promise<string[]>,
 ) =>
   httpAction(async (ctx, request) => {
     // Throws for a forged or expired token.
     const identity = await ctx.auth.getUserIdentity().catch(() => null);
     if (!identity) return refuse(401);
-    const [, kind, id, size] = new URL(request.url).pathname.split("/");
-    const urls = await find(ctx, id, size);
+    const [, kind, id, size, position] = new URL(request.url).pathname.split("/");
+    const urls = await find(ctx, id, size, position);
     if (!urls.length) return refuse(404);
     let image: Response | undefined;
     for (const url of urls) {
@@ -48,14 +54,20 @@ const photos = (
     });
   });
 
-/** Chat photos, for members of the conversation. */
+/**
+ * Chat photos, for members of the conversation. A message with several has them
+ * at `/chat-photos/<id>/<size>/<position>`. Without one it's the first that
+ * the member can still see.
+ */
 http.route({
   pathPrefix: "/chat-photos/",
   method: "GET",
-  handler: photos(async (ctx, messageId, size) =>
-    size === "full" || size === "thumbnail"
+  handler: photos(async (ctx, messageId, size, position) =>
+    (size === "full" || size === "thumbnail") &&
+    (position === undefined || /^\d$/.test(position))
       ? await ctx.runQuery(internal.messages.photoUrl, {
           messageId,
+          position: position === undefined ? undefined : Number(position),
           size: size === "full" ? "chat" : "chatThumbnail",
         })
       : [],

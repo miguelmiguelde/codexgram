@@ -76,16 +76,54 @@ export default defineSchema({
     movedAt: v.optional(v.number()),
   }).index("by_media", ["mediaId"]),
 
-  /** Files Cloudinary still has to delete. A row goes once it confirms. */
+  /**
+   * Moves asked of Cloudinary whose outcome isn't known, one row for each. It
+   * outlives the photo: until it's settled, the file can still turn up at its
+   * new address, and a deletion that finds nothing there isn't finished.
+   */
+  openMoves: defineTable({ mediaId: v.id("media") }).index("by_media", [
+    "mediaId",
+  ]),
+
+  /**
+   * Photos whose every open move is in `openMoves`. Backends from before that
+   * table noted none, so without a row here a move can still be open. A deleted
+   * photo keeps its row for as long as it has one in `mediaDeletions`.
+   */
+  trackedMoves: defineTable({ mediaId: v.id("media") }).index("by_media", [
+    "mediaId",
+  ]),
+
+  /**
+   * Files Cloudinary still has to delete. A row goes once it confirms, or finds
+   * nothing while it's certain that no move is open.
+   */
   mediaDeletions: defineTable({
     publicId: v.string(),
     attempts: v.number(),
-    // The hourly sweep picks up rows whose own retry never ran.
+    // The sweep picks up rows whose own retry never ran.
     overdueAt: v.number(),
     lastError: v.optional(v.string()),
   })
     .index("by_public_id", ["publicId"])
     .index("by_overdue", ["overdueAt"]),
+
+  /**
+   * How often Cloudinary failed to answer for a row in `mediaDeletions`. Those
+   * times don't count when deciding how soon to look for a late file again.
+   */
+  deletionFailures: defineTable({
+    deletionId: v.id("mediaDeletions"),
+    total: v.number(),
+    // Since its last answer.
+    inARow: v.number(),
+  }).index("by_deletion", ["deletionId"]),
+
+  /**
+   * The next batch of a cleanup that has more to do than one can. At most one
+   * row, so that only one such cleanup runs at a time.
+   */
+  deletionSweeps: defineTable({ next: v.id("_scheduled_functions") }),
 
   /** Set after Cloudinary reports that the hourly quota is used up. */
   providerPauses: defineTable({ until: v.number() }),
@@ -138,6 +176,7 @@ export default defineSchema({
     senderId: v.id("profiles"),
     // The caption when there is a photo, and then it may be empty.
     text: v.string(),
+    // The first photo. Any others are in `messagePhotos`.
     mediaId: v.optional(v.id("media")),
     clientId: v.string(),
   })
@@ -146,8 +185,37 @@ export default defineSchema({
     .index("by_media", ["mediaId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),
 
-  // The next four are separate from `messages` for the same reason as the upload
+  // The next seven are separate from `messages` for the same reason as the upload
   // tables above.
+
+  /**
+   * The photos of a message after its first one, from position 1. A photo keeps
+   * its position, which is how phones name it, when others are deleted.
+   */
+  messagePhotos: defineTable({
+    messageId: v.id("messages"),
+    mediaId: v.id("media"),
+    position: v.number(),
+  })
+    .index("by_message", ["messageId", "position"])
+    .index("by_media", ["mediaId"]),
+
+  /** Single photos one member deleted for themselves. The other sees them. */
+  hiddenPhotos: defineTable({
+    messageId: v.id("messages"),
+    position: v.number(),
+    profileId: v.id("profiles"),
+  }).index("by_message", ["messageId", "profileId"]),
+
+  /** Kept for a message that had photos deleted from it. */
+  photoEdits: defineTable({
+    messageId: v.id("messages"),
+    // Of the message as it was sent. Recognizes a phone sending it again, like
+    // the digest of a deleted message.
+    digest: v.string(),
+    // The position of the photo that is on the message itself now.
+    first: v.number(),
+  }).index("by_message", ["messageId"]),
 
   /**
    * Which messages a member's `unread` stands for: the received ones after this

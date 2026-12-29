@@ -18,6 +18,7 @@ import { photoExpired } from "./model/errors";
 import { areMutual } from "./model/follows";
 import { deliveryUrl } from "./model/cloudinary";
 import { limit } from "./model/limits";
+import { maxPhotos } from "./model/photos";
 import { getViewer, requireViewer } from "./model/viewer";
 import { profileView, viewsFor } from "./model/views";
 import { presence } from "./presence";
@@ -26,6 +27,8 @@ const maxLength = 2000;
 // How many messages one step goes through. Convex reads at most 16 MB at a time,
 // and a message can take 6 KB. Deleting one can take a step for each member.
 const batch = 500;
+// How many messages to look through for photos at a time, for the same reason.
+const photoScan = 1000;
 const nothing = { page: [], isDone: true, continueCursor: "" };
 
 /**
@@ -69,6 +72,65 @@ const isHidden = async (
       q.eq("messageId", messageId).eq("profileId", profileId),
     )
     .unique()) !== null;
+
+const findEdit = (ctx: QueryCtx, messageId: Id<"messages">) =>
+  ctx.db
+    .query("photoEdits")
+    .withIndex("by_message", (q) => q.eq("messageId", messageId))
+    .unique();
+
+/**
+ * A message's photos, in the order they were chosen, whoever can see them. Each
+ * keeps the position it was sent with, so there are gaps once some are deleted.
+ */
+async function photosOf(ctx: QueryCtx, message: Doc<"messages">) {
+  const { _id: messageId, mediaId } = message;
+  if (!mediaId) return [];
+  const [edit, others] = await Promise.all([
+    findEdit(ctx, messageId),
+    ctx.db
+      .query("messagePhotos")
+      .withIndex("by_message", (q) => q.eq("messageId", messageId))
+      .take(maxPhotos),
+  ]);
+  return [
+    { position: edit?.first ?? 0, mediaId },
+    ...others.map(({ position, mediaId }) => ({ position, mediaId })),
+  ];
+}
+
+/** Whether a message that still has photos was sent with more than one. */
+const isBatch = async (ctx: QueryCtx, message: Doc<"messages">) =>
+  (await photosOf(ctx, message)).length > 1 ||
+  // Down to one. A message that was sent with one has none left after an edit.
+  (await findEdit(ctx, message._id)) !== null;
+
+/** Which photos of a message a member deleted for themselves. */
+async function hiddenPhotosOf(
+  ctx: QueryCtx,
+  messageId: Id<"messages">,
+  profileId: Id<"profiles">,
+) {
+  const rows = await ctx.db
+    .query("hiddenPhotos")
+    .withIndex("by_message", (q) =>
+      q.eq("messageId", messageId).eq("profileId", profileId),
+    )
+    .collect();
+  return new Set(rows.map(({ position }) => position));
+}
+
+/** The photos of a message that a member who has the message can still see. */
+async function photosFor(
+  ctx: QueryCtx,
+  message: Doc<"messages">,
+  profileId: Id<"profiles">,
+) {
+  const all = await photosOf(ctx, message);
+  if (!all.length) return all;
+  const hidden = await hiddenPhotosOf(ctx, message._id, profileId);
+  return all.filter(({ position }) => !hidden.has(position));
+}
 
 const findDeleted = (ctx: QueryCtx, messageId: Id<"messages">) =>
   ctx.db
@@ -344,20 +406,32 @@ export const continuePreview = internalMutation({
 
 /** Tells apart two messages sent with the same client ID, without the text. */
 async function digestOf(
-  { messageId, text, mediaId }: {
+  { messageId, text, mediaIds }: {
     messageId: Id<"messages">;
     text: string;
-    mediaId?: Id<"media">;
+    mediaIds: Id<"media">[];
   },
 ) {
+  // Written like this for up to one photo since before there could be more.
+  const photos = mediaIds.length > 1 ? mediaIds : (mediaIds[0] ?? false);
   const bytes = await crypto.subtle.digest(
     "SHA-256",
     // The ID keeps equal messages from having equal digests.
-    new TextEncoder().encode(JSON.stringify([messageId, mediaId ?? false, text])),
+    new TextEncoder().encode(JSON.stringify([messageId, photos, text])),
   );
   return Array.from(new Uint8Array(bytes), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
+}
+
+/** The digest of a message as it was sent, whatever has gone since. */
+async function sentDigestOf(ctx: QueryCtx, message: Doc<"messages">) {
+  const { _id: messageId, text } = message;
+  const edit = await findEdit(ctx, messageId);
+  if (edit) return edit.digest;
+  const photos = await photosOf(ctx, message);
+  const mediaIds = photos.map(({ mediaId }) => mediaId);
+  return await digestOf({ messageId, text, mediaIds });
 }
 
 const inboxRow = v.object({
@@ -365,6 +439,7 @@ const inboxRow = v.object({
   // Empty without a photo while the next preview is being looked for.
   text: v.string(),
   photo: v.boolean(),
+  photoCount: v.number(),
   outgoing: v.boolean(),
   createdAt: v.number(),
   unread: v.number(),
@@ -414,6 +489,7 @@ export const inbox = query({
           (await findSearch(ctx, side._id))?.messageId !== side.lastMessageId
         )
           return null;
+        const photos = last ? await photosFor(ctx, last, viewer._id) : [];
         const rooms = mutual
           ? await presence.listUser(ctx, side.otherId, true, 1)
           : [];
@@ -421,7 +497,8 @@ export const inbox = query({
           person && {
             person,
             text: last?.text ?? "",
-            photo: !!last?.mediaId,
+            photo: photos.length > 0,
+            photoCount: photos.length,
             outgoing: last?.senderId === viewer._id,
             createdAt: last?._creationTime ?? side.lastMessageAt,
             unread: side.unread,
@@ -506,24 +583,65 @@ export const thread = query({
   },
 });
 
+const messageRow = v.object({
+  id: v.id("messages"),
+  outgoing: v.boolean(),
+  text: v.string(),
+  // The images come from `/chat-photos`, which checks membership.
+  photos: v.array(v.object({ position: v.number(), ratio: v.number() })),
+  // Whether it was sent with several, however many of them are left to see. It
+  // never changes, so it doesn't tell what the other member deleted.
+  batch: v.boolean(),
+  // The first one, for phones that only know about one.
+  photo: v.optional(v.object({ ratio: v.number() })),
+  createdAt: v.number(),
+  // Only on the viewer's own messages.
+  clientId: v.optional(v.string()),
+});
+
+/** What a member can see of a page of messages from their conversation. */
+async function rowsFor(
+  ctx: QueryCtx,
+  side: Doc<"conversationMembers">,
+  page: Doc<"messages">[],
+) {
+  const hidden = await hiddenAmong(ctx, side, page);
+  const rows = await Promise.all(
+    page.map(async (row) => {
+      if (hidden.has(row._id)) return null;
+      const outgoing = row.senderId === side.profileId;
+      const visible = await photosFor(ctx, row, side.profileId);
+      const photos = await Promise.all(
+        visible.map(
+          async ({ position, mediaId }) => {
+            const media = await ctx.db.get("media", mediaId);
+            const ratio = (media?.width ?? 1) / (media?.height ?? 1);
+            return { position, ratio };
+          },
+        ),
+      );
+      return {
+        id: row._id,
+        outgoing,
+        text: row.text,
+        photos,
+        batch: visible.length > 0 && (await isBatch(ctx, row)),
+        photo: photos[0] && { ratio: photos[0].ratio },
+        createdAt: row._creationTime,
+        clientId: outgoing ? row.clientId : undefined,
+      };
+    }),
+  );
+  return rows.filter((row) => row !== null);
+}
+
 /**
  * Newest first. Messages the member deleted are left out, so a page can come
  * back short, or even empty, before the last one.
  */
 export const list = query({
   args: { profileId: v.string(), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(
-    v.object({
-      id: v.id("messages"),
-      outgoing: v.boolean(),
-      text: v.string(),
-      // The image itself comes from `/chat-photos`, which checks membership.
-      photo: v.optional(v.object({ ratio: v.number() })),
-      createdAt: v.number(),
-      // Only on the viewer's own messages.
-      clientId: v.optional(v.string()),
-    }),
-  ),
+  returns: paginationResultValidator(messageRow),
   handler: async (ctx, { profileId, paginationOpts }) => {
     const viewer = await getViewer(ctx);
     const otherId = ctx.db.normalizeId("profiles", profileId);
@@ -537,30 +655,59 @@ export const list = query({
       )
       .order("desc")
       .paginate(paginationOpts);
-    const hidden = await hiddenAmong(ctx, side, result.page);
-    const rows = await Promise.all(
-      result.page.map(async (row) => {
-        if (hidden.has(row._id)) return null;
-        const outgoing = row.senderId === viewer._id;
-        const media = row.mediaId && (await ctx.db.get("media", row.mediaId));
-        return {
-          id: row._id,
-          outgoing,
-          text: row.text,
-          photo: media
-            ? { ratio: (media.width ?? 1) / (media.height ?? 1) }
-            : undefined,
-          createdAt: row._creationTime,
-          clientId: outgoing ? row.clientId : undefined,
-        };
-      }),
-    );
-    return { ...result, page: rows.filter((row) => row !== null) };
+    return { ...result, page: await rowsFor(ctx, side, result.page) };
   },
 });
 
-/** A message's photo, or null unless the caller can still see that message. */
-async function findPhoto(ctx: QueryCtx, messageId: string) {
+/**
+ * The messages of a chat that have photos, going back from one message and
+ * including it, or forward from after it. Without `from`, back from the newest.
+ * Texts in between are skipped, so a page can come back empty before the last.
+ */
+export const photos = query({
+  args: {
+    profileId: v.string(),
+    from: v.optional(v.string()),
+    direction: v.union(v.literal("older"), v.literal("newer")),
+    paginationOpts: paginationOptsValidator,
+  },
+  returns: paginationResultValidator(messageRow),
+  handler: async (ctx, { profileId, from, direction, paginationOpts }) => {
+    const viewer = await getViewer(ctx);
+    const otherId = ctx.db.normalizeId("profiles", profileId);
+    const side =
+      viewer && otherId && (await findSide(ctx, viewer._id, otherId));
+    if (!side) return nothing;
+    let time = Infinity;
+    if (from !== undefined) {
+      const id = ctx.db.normalizeId("messages", from);
+      // Deleting it must not move the others, so its time is kept.
+      const start =
+        id &&
+        ((await ctx.db.get("messages", id)) ?? (await findDeleted(ctx, id)));
+      if (!start || start.conversationId !== side.conversationId)
+        return nothing;
+      time = "sentAt" in start ? start.sentAt : start._creationTime;
+    }
+    const older = direction === "older";
+    const result = await ctx.db
+      .query("messages")
+      .withIndex("by_conversation", (q) => {
+        const all = q.eq("conversationId", side.conversationId);
+        return older
+          ? all.lte("_creationTime", time)
+          : all.gt("_creationTime", time);
+      })
+      .order(older ? "desc" : "asc")
+      .filter((q) => q.neq(q.field("mediaId"), undefined))
+      .paginate({ ...paginationOpts, maximumRowsRead: photoScan });
+    const rows = await rowsFor(ctx, side, result.page);
+    return { ...result, page: rows.filter((row) => row.photos.length) };
+  },
+});
+
+/** One photo, or the first, or null unless the caller can still see it. */
+async function findPhoto(ctx: QueryCtx, messageId: string, position?: number) {
   const viewer = await getViewer(ctx);
   // Comes from a URL or a route, so it may not be a valid ID.
   const id = ctx.db.normalizeId("messages", messageId);
@@ -572,7 +719,12 @@ async function findPhoto(ctx: QueryCtx, messageId: string) {
     (await isHidden(ctx, message._id, viewer._id))
   )
     return null;
-  return await ctx.db.get("media", message.mediaId);
+  const visible = await photosFor(ctx, message, viewer._id);
+  const photo =
+    position === undefined
+      ? visible.at(0)
+      : visible.find((photo) => photo.position === position);
+  return photo ? await ctx.db.get("media", photo.mediaId) : null;
 }
 
 /** Lets an open photo close itself to the member once its message is deleted. */
@@ -590,11 +742,12 @@ export const hasPhoto = query({
 export const photoUrl = internalQuery({
   args: {
     messageId: v.string(),
+    position: v.optional(v.number()),
     size: v.union(v.literal("chat"), v.literal("chatThumbnail")),
   },
   returns: v.array(v.string()),
-  handler: async (ctx, { messageId, size }) => {
-    const media = await findPhoto(ctx, messageId);
+  handler: async (ctx, { messageId, position, size }) => {
+    const media = await findPhoto(ctx, messageId, position);
     return media ? [await deliveryUrl(media, size)] : [];
   },
 });
@@ -605,6 +758,8 @@ export const send = mutation({
     to: v.id("profiles"),
     // May be empty when there is a photo.
     text: v.string(),
+    mediaIds: v.optional(v.array(v.id("media"))),
+    // From phones that only know about one photo.
     mediaId: v.optional(v.id("media")),
     // Chosen by the phone, so a retried send can't arrive twice.
     clientId: v.string(),
@@ -612,6 +767,11 @@ export const send = mutation({
   returns: v.id("messages"),
   handler: async (ctx, { to, clientId, mediaId, ...args }) => {
     const viewer = await requireViewer(ctx);
+    const mediaIds = args.mediaIds ?? (mediaId ? [mediaId] : []);
+    if (mediaIds.length > maxPhotos)
+      throw new ConvexError(`You can send up to ${maxPhotos} photos at a time.`);
+    if (new Set(mediaIds).size < mediaIds.length)
+      throw new ConvexError("That photo can’t be used.");
     const delivered = await ctx.db
       .query("messages")
       .withIndex("by_sender_and_client", (q) =>
@@ -622,10 +782,11 @@ export const send = mutation({
     if (delivered) {
       // Reporting success for a different message would silently lose it.
       const side = await findSide(ctx, viewer._id, to);
+      const { _id: messageId } = delivered;
       if (
         delivered.conversationId !== side?.conversationId ||
-        delivered.text !== text ||
-        delivered.mediaId !== mediaId
+        (await sentDigestOf(ctx, delivered)) !==
+          (await digestOf({ messageId, text, mediaIds }))
       )
         throw new ConvexError("This message was already sent differently.");
       return delivered._id;
@@ -641,16 +802,17 @@ export const send = mutation({
       const side = await findSide(ctx, viewer._id, to);
       const { messageId, digest } = deleted;
       const same = digest
-        ? digest === (await digestOf({ messageId, text, mediaId }))
-        : // From before digests. Its own photo went with it, so one that's still
-          // there is another.
-          !(mediaId && (await ctx.db.get("media", mediaId)));
+        ? digest === (await digestOf({ messageId, text, mediaIds }))
+        : // From before digests, and before there could be several photos. Its
+          // own photo went with it, so one that's still there is another.
+          mediaIds.length < 2 &&
+          !(mediaIds[0] && (await ctx.db.get("media", mediaIds[0])));
       if (deleted.conversationId !== side?.conversationId || !same)
         throw new ConvexError("This message was already sent differently.");
       return messageId;
     }
 
-    if (!text && !mediaId) throw new ConvexError("Write a message first.");
+    if (!text && !mediaIds.length) throw new ConvexError("Write a message first.");
     if (text.length > maxLength)
       throw new ConvexError("Keep messages under 2,000 characters.");
     if (!(await areMutual(ctx, viewer._id, to)))
@@ -658,17 +820,21 @@ export const send = mutation({
         "You can message each other once you both follow each other.",
       );
     await limit(ctx, "message", viewer._id);
-    if (mediaId) {
-      const media = await ctx.db.get("media", mediaId);
-      if (!media) throw photoExpired();
+    const chosen = await Promise.all(
+      mediaIds.map((id) => ctx.db.get("media", id)),
+    );
+    const gone = mediaIds.filter((_, i) => !chosen[i]);
+    if (gone.length) throw photoExpired(gone);
+    for (const [i, id] of mediaIds.entries()) {
+      const media = chosen[i]!;
       if (
         media.ownerId !== viewer._id ||
         media.purpose !== "message" ||
         media.status !== "ready" ||
-        !(await isFor(ctx, mediaId, to))
+        !(await isFor(ctx, id, to))
       )
         throw new ConvexError("That photo can’t be used.");
-      await attach(ctx, mediaId);
+      await attach(ctx, id);
     }
 
     const [mine, theirs] = await Promise.all([
@@ -686,9 +852,16 @@ export const send = mutation({
       conversationId,
       senderId: viewer._id,
       text,
-      mediaId,
+      mediaId: mediaIds.at(0),
       clientId,
     });
+    for (const [position, id] of mediaIds.entries())
+      if (position)
+        await ctx.db.insert("messagePhotos", {
+          messageId: lastMessageId,
+          mediaId: id,
+          position,
+        });
     const latest = { lastMessageId, lastMessageAt: Date.now() };
     if (mine) await ctx.db.patch("conversationMembers", mine._id, latest);
     else
@@ -746,7 +919,96 @@ async function leaveOut(
     await findPreview(ctx, side, message._creationTime);
 }
 
-/** Removes a message for both members, and its photo with it. */
+/** Deletes a message for one member. */
+async function hide(
+  ctx: MutationCtx,
+  side: Doc<"conversationMembers">,
+  message: Doc<"messages">,
+) {
+  await leaveOut(ctx, side, message);
+  await ctx.db.insert("hiddenMessages", {
+    messageId: message._id,
+    profileId: side.profileId,
+    conversationId: message.conversationId,
+    sentAt: message._creationTime,
+  });
+}
+
+/** Removes one photo from a message for both members, and its file with it. */
+async function dropPhoto(
+  ctx: MutationCtx,
+  messageId: Id<"messages">,
+  position: number,
+) {
+  const message = (await ctx.db.get("messages", messageId))!;
+  const [first, ...rest] = await photosOf(ctx, message);
+  const photo = [first, ...rest].find((photo) => photo.position === position)!;
+  // The next one takes the place of the first.
+  const next = photo === first ? rest.at(0) : undefined;
+  const edit = await findEdit(ctx, messageId);
+  const newFirst = (next ?? first).position;
+  if (edit) await ctx.db.patch("photoEdits", edit._id, { first: newFirst });
+  else
+    await ctx.db.insert("photoEdits", {
+      messageId,
+      digest: await sentDigestOf(ctx, message),
+      first: newFirst,
+    });
+  if (photo === first)
+    await ctx.db.patch("messages", messageId, { mediaId: next?.mediaId });
+  const leaves = (next ?? photo).position;
+  const others = await ctx.db
+    .query("messagePhotos")
+    .withIndex("by_message", (q) => q.eq("messageId", messageId))
+    .collect();
+  for (const row of others)
+    if (row.position === leaves) await ctx.db.delete("messagePhotos", row._id);
+  const hides = await ctx.db
+    .query("hiddenPhotos")
+    .withIndex("by_message", (q) => q.eq("messageId", messageId))
+    .collect();
+  for (const row of hides)
+    if (row.position === position) await ctx.db.delete("hiddenPhotos", row._id);
+  await discardUnused(ctx, photo.mediaId);
+}
+
+/**
+ * Finishes a deletion: photos that neither member can see any more are removed,
+ * and a message with nothing left to show is deleted for whoever sees nothing.
+ * A caption is something to show.
+ */
+async function tidy(ctx: MutationCtx, messageId: Id<"messages">) {
+  const before = await ctx.db.get("messages", messageId);
+  if (!before) return;
+  const sides = await ctx.db
+    .query("conversationMembers")
+    .withIndex("by_conversation", (q) =>
+      q.eq("conversationId", before.conversationId),
+    )
+    .collect();
+  const views = await Promise.all(
+    sides.map(async (side) => ({
+      side,
+      gone: await isHidden(ctx, messageId, side.profileId),
+      hidden: await hiddenPhotosOf(ctx, messageId, side.profileId),
+    })),
+  );
+  for (const { position } of await photosOf(ctx, before))
+    if (views.every(({ gone, hidden }) => gone || hidden.has(position)))
+      await dropPhoto(ctx, messageId, position);
+  const message = (await ctx.db.get("messages", messageId))!;
+  const left = await photosOf(ctx, message);
+  const seesNothing = ({ gone, hidden }: (typeof views)[number]) =>
+    gone || (!message.text && left.every(({ position }) => hidden.has(position)));
+  if (views.every(seesNothing)) {
+    await erase(ctx, message);
+    return;
+  }
+  for (const view of views)
+    if (!view.gone && seesNothing(view)) await hide(ctx, view.side, message);
+}
+
+/** Removes a message for both members, and its photos with it. */
 async function erase(ctx: MutationCtx, message: Doc<"messages">) {
   const { _id: messageId, conversationId, senderId, clientId } = message;
   const sides = await ctx.db
@@ -761,6 +1023,20 @@ async function erase(ctx: MutationCtx, message: Doc<"messages">) {
     .withIndex("by_message", (q) => q.eq("messageId", messageId))
     .collect();
   for (const { _id } of hides) await ctx.db.delete("hiddenMessages", _id);
+  const photos = await photosOf(ctx, message);
+  const digest = await sentDigestOf(ctx, message);
+  const edit = await findEdit(ctx, messageId);
+  if (edit) await ctx.db.delete("photoEdits", edit._id);
+  const hiddenPhotos = await ctx.db
+    .query("hiddenPhotos")
+    .withIndex("by_message", (q) => q.eq("messageId", messageId))
+    .collect();
+  for (const { _id } of hiddenPhotos) await ctx.db.delete("hiddenPhotos", _id);
+  const others = await ctx.db
+    .query("messagePhotos")
+    .withIndex("by_message", (q) => q.eq("messageId", messageId))
+    .collect();
+  for (const { _id } of others) await ctx.db.delete("messagePhotos", _id);
   await ctx.db.delete("messages", messageId);
   await ctx.db.insert("deletedMessages", {
     messageId,
@@ -768,14 +1044,10 @@ async function erase(ctx: MutationCtx, message: Doc<"messages">) {
     senderId,
     clientId,
     sentAt: message._creationTime,
-    digest: await digestOf({
-      messageId,
-      text: message.text,
-      mediaId: message.mediaId,
-    }),
+    digest,
   });
   // Queued in the same transaction, and retried until Cloudinary confirms it.
-  if (message.mediaId) await discardUnused(ctx, message.mediaId);
+  for (const { mediaId } of photos) await discardUnused(ctx, mediaId);
 }
 
 /**
@@ -806,13 +1078,50 @@ export const remove = mutation({
       return null;
     }
     if (await isHidden(ctx, id, viewer._id)) return null;
-    await leaveOut(ctx, side, message);
-    await ctx.db.insert("hiddenMessages", {
-      messageId: id,
-      profileId: viewer._id,
-      conversationId: message.conversationId,
-      sentAt: message._creationTime,
-    });
+    await hide(ctx, side, message);
+    // The other member may have deleted some of its photos.
+    await tidy(ctx, id);
+    return null;
+  },
+});
+
+/**
+ * Deletes one photo of a message for the caller, or for both members if they
+ * sent it. The other photos and the caption stay. Repeating it is harmless.
+ */
+export const removePhoto = mutation({
+  args: {
+    id: v.id("messages"),
+    position: v.number(),
+    scope: v.union(v.literal("me"), v.literal("everyone")),
+  },
+  returns: v.null(),
+  handler: async (ctx, { id, position, scope }) => {
+    const viewer = await requireViewer(ctx);
+    const message = await ctx.db.get("messages", id);
+    const found = message ?? (await findDeleted(ctx, id));
+    const side =
+      found && (await findMember(ctx, found.conversationId, viewer._id));
+    // The same answer whether it's someone else's or doesn't exist.
+    if (!side) throw new ConvexError("That photo can’t be deleted.");
+    if (scope === "everyone" && found.senderId !== viewer._id)
+      throw new ConvexError(
+        "Only the person who sent a photo can delete it for everyone.",
+      );
+    const photos = message ? await photosOf(ctx, message) : [];
+    if (!photos.some((photo) => photo.position === position)) return null;
+    if (scope === "everyone") await dropPhoto(ctx, id, position);
+    else {
+      if (await isHidden(ctx, id, viewer._id)) return null;
+      const hidden = await hiddenPhotosOf(ctx, id, viewer._id);
+      if (hidden.has(position)) return null;
+      await ctx.db.insert("hiddenPhotos", {
+        messageId: id,
+        position,
+        profileId: viewer._id,
+      });
+    }
+    await tidy(ctx, id);
     return null;
   },
 });

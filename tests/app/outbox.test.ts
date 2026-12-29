@@ -27,7 +27,7 @@ function setup() {
     clientId: string;
     to: string;
     text: string;
-    mediaId?: string;
+    mediaIds: string[];
   }[] = [];
   let ids = 0;
   let uploads = 0;
@@ -38,6 +38,7 @@ function setup() {
       delivered.push(message);
       return `message${delivered.length}` as Id<"messages">;
     }),
+    abandon: vi.fn(async (_: Id<"media">[]): Promise<unknown> => null),
     newId: () => `client${++ids}`,
   };
   const queue = new OutboxQueue(server);
@@ -50,7 +51,7 @@ describe("outbox", () => {
     const { queue, server, texts } = setup();
     const slow = deferred<Id<"media">>();
     server.upload.mockReturnValueOnce(slow.promise);
-    queue.send(bob, "photo", photo);
+    queue.send(bob, "photo", [photo]);
     const second = queue.send(bob, "text");
     await Promise.resolve();
     expect(texts()).toEqual([]);
@@ -66,8 +67,8 @@ describe("outbox", () => {
     server.upload
       .mockReturnValueOnce(one.promise)
       .mockReturnValueOnce(two.promise);
-    queue.send(bob, "one", photo);
-    const last = queue.send(bob, "two", photo);
+    queue.send(bob, "one", [photo]);
+    const last = queue.send(bob, "two", [photo]);
     expect(server.upload).toHaveBeenCalledTimes(2);
     two.resolve("m2" as Id<"media">);
     one.resolve("m1" as Id<"media">);
@@ -78,7 +79,7 @@ describe("outbox", () => {
   test("a slow photo doesn't hold up a chat with someone else", async () => {
     const { queue, server, texts } = setup();
     server.upload.mockReturnValueOnce(deferred<Id<"media">>().promise);
-    queue.send(bob, "photo", photo);
+    queue.send(bob, "photo", [photo]);
     await queue.send(carol, "hi carol");
     expect(texts()).toEqual(["hi carol"]);
   });
@@ -86,7 +87,7 @@ describe("outbox", () => {
   test("a failed message steps aside, and is sent once retried", async () => {
     const { queue, server, texts, delivered } = setup();
     server.upload.mockRejectedValueOnce(new Error("offline"));
-    queue.send(bob, "photo", photo);
+    queue.send(bob, "photo", [photo]);
     await queue.send(bob, "text");
     expect(texts()).toEqual(["text"]);
     const [failed] = queue.getState().items;
@@ -100,22 +101,22 @@ describe("outbox", () => {
   test("a retry reuses a finished upload", async () => {
     const { queue, server, delivered } = setup();
     server.deliver.mockRejectedValueOnce(new Error("down"));
-    await queue.send(bob, "", photo);
+    await queue.send(bob, "", [photo]);
     await queue.retry(queue.getState().items[0].clientId);
     expect(server.upload).toHaveBeenCalledTimes(1);
-    expect(delivered[0].mediaId).toBe("media1");
+    expect(delivered[0].mediaIds).toEqual(["media1"]);
   });
 
   test("a photo that may have arrived is offered again before another upload", async () => {
     const { queue, server, delivered } = setup();
     server.deliver.mockRejectedValueOnce(new Error("offline"));
-    await queue.send(bob, "photo", photo);
-    const { clientId, mediaId } = queue.getState().items[0];
+    await queue.send(bob, "photo", [photo]);
+    const { clientId, photos } = queue.getState().items[0];
     // It did arrive, and was deleted. Only the server can tell, by the same photo.
     server.verify.mockRejectedValue(expired());
     server.upload.mockRejectedValue(new Error("no longer following"));
     await queue.retry(clientId);
-    expect(delivered).toEqual([{ clientId, to: bob, text: "photo", mediaId }]);
+    expect(delivered).toEqual([{ clientId, to: bob, text: "photo", mediaIds: [photos[0].mediaId] }]);
     expect(server.upload).toHaveBeenCalledTimes(1);
     expect(queue.getState().items).toEqual([]);
   });
@@ -125,41 +126,43 @@ describe("outbox", () => {
     server.deliver
       .mockRejectedValueOnce(new Error("offline"))
       .mockRejectedValueOnce(expired());
-    await queue.send(bob, "photo", photo);
+    await queue.send(bob, "photo", [photo]);
     // The new upload can't be checked at first, so it isn't offered unchecked.
     server.verify.mockRejectedValueOnce(new Error("busy"));
     const { clientId } = queue.getState().items[0];
     await queue.retry(clientId);
     expect(delivered).toEqual([]);
-    expect(queue.getState().items[0]).toMatchObject({ mediaId: "media2" });
+    expect(queue.getState().items[0]).toMatchObject({
+      photos: [{ mediaId: "media2" }],
+    });
     await queue.retry(clientId);
     expect(server.verify.mock.lastCall).toEqual(["media2"]);
-    expect(delivered).toMatchObject([{ clientId, mediaId: "media2" }]);
+    expect(delivered).toMatchObject([{ clientId, mediaIds: ["media2"] }]);
     expect(server.upload).toHaveBeenCalledTimes(2);
   });
 
   test("an expired photo is uploaded again under the same ID", async () => {
     const { queue, server, delivered } = setup();
     server.deliver.mockRejectedValueOnce(new Error("down"));
-    await queue.send(bob, "", photo);
+    await queue.send(bob, "", [photo]);
     const { clientId } = queue.getState().items[0];
     server.deliver.mockRejectedValueOnce(expired());
     await queue.retry(clientId);
     expect(server.upload).toHaveBeenCalledTimes(2);
     expect(delivered).toEqual([
-      { clientId, to: bob, text: "", mediaId: "media2" },
+      { clientId, to: bob, text: "", mediaIds: ["media2"] },
     ]);
   });
 
   test("a photo that runs out while waiting is uploaded again, once", async () => {
     const { queue, server, delivered } = setup();
     server.deliver.mockRejectedValueOnce(expired());
-    await queue.send(bob, "", photo);
+    await queue.send(bob, "", [photo]);
     expect(delivered).toHaveLength(1);
-    expect(delivered[0].mediaId).toBe("media2");
+    expect(delivered[0].mediaIds).toEqual(["media2"]);
 
     server.deliver.mockRejectedValue(expired());
-    await queue.send(bob, "", photo);
+    await queue.send(bob, "", [photo]);
     expect(server.upload).toHaveBeenCalledTimes(4);
     expect(queue.getState().items[0].error).toBe("Expired");
   });
@@ -177,8 +180,8 @@ describe("outbox", () => {
 describe("photos kept on this phone", () => {
   test("a sent one stays until its file is reported missing", async () => {
     const { queue } = setup();
-    await queue.send(bob, "", photo);
-    expect(queue.getState().sentPhotos).toEqual({ client1: photo.uri });
+    await queue.send(bob, "", [photo]);
+    expect(queue.getState().sentPhotos).toEqual({ client1: [photo.uri] });
     queue.forgetPhoto("client1");
     expect(queue.getState().sentPhotos).toEqual({});
     const state = queue.getState();
@@ -188,13 +191,13 @@ describe("photos kept on this phone", () => {
 
   test("a discarded message leaves none behind", async () => {
     const { queue, server } = setup();
-    await queue.send(bob, "kept", photo);
+    await queue.send(bob, "kept", [photo]);
     server.upload.mockRejectedValueOnce(new Error("offline"));
-    await queue.send(bob, "discarded", photo);
+    await queue.send(bob, "discarded", [photo]);
     queue.discard("client2");
     expect(queue.getState()).toEqual({
       items: [],
-      sentPhotos: { client1: photo.uri },
+      sentPhotos: { client1: [photo.uri] },
       delivered: { client1: "message1" },
     });
   });
@@ -206,7 +209,7 @@ describe("photos kept on this phone", () => {
       const { items, delivered } = queue.getState();
       seen.push(`${items.length} sending, ${delivered.client1}`);
     });
-    await queue.send(bob, "", photo);
+    await queue.send(bob, "", [photo]);
     // Never in between, which would show a photo as unavailable.
     expect(seen).not.toContain("0 sending, undefined");
     expect(seen.at(-1)).toBe("0 sending, message1");
@@ -217,15 +220,165 @@ describe("photos kept on this phone", () => {
   test("only the latest are remembered, and never fewer than are unsent", async () => {
     const { queue, server } = setup();
     server.upload.mockRejectedValueOnce(new Error("offline"));
-    await queue.send(bob, "failed", photo);
-    for (let i = 0; i < 105; i++) await queue.send(bob, "", photo);
+    await queue.send(bob, "failed", [photo]);
+    for (let i = 0; i < 105; i++) await queue.send(bob, "", [photo]);
     const { sentPhotos, delivered } = queue.getState();
     expect(Object.keys(delivered)).toHaveLength(100);
     expect(delivered.client6).toBe(undefined);
     expect(delivered.client7).toBe("message6");
     expect(sentPhotos.client6).toBe(undefined);
     expect(Object.keys(sentPhotos)).toHaveLength(101);
-    expect(sentPhotos.client1).toBe(photo.uri);
+    expect(sentPhotos.client1).toEqual([photo.uri]);
+  });
+});
+
+describe("several photos in one message", () => {
+  const photos = Array.from({ length: 10 }, (_, i) => ({
+    ...photo,
+    uri: `file:///${i}.jpg`,
+  }));
+  const ids = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => `media${from + i}`);
+
+  test("are delivered once, in the order chosen, whichever is ready first", async () => {
+    const { queue, server, delivered } = setup();
+    const slow = deferred<Id<"media">>();
+    server.upload.mockReturnValueOnce(slow.promise);
+    const sent = queue.send(bob, "trip", photos.slice(0, 3));
+    const next = queue.send(bob, "text");
+    await vi.waitFor(() => expect(server.verify).toHaveBeenCalledTimes(2));
+    expect(delivered).toEqual([]);
+    slow.resolve("first" as Id<"media">);
+    await Promise.all([sent, next]);
+    expect(delivered).toMatchObject([
+      { text: "trip", mediaIds: ["first", "media1", "media2"] },
+      { text: "text", mediaIds: [] },
+    ]);
+    expect(queue.getState().sentPhotos.client1).toEqual(
+      photos.slice(0, 3).map(({ uri }) => uri),
+    );
+  });
+
+  test("upload three at a time, each with its own progress", async () => {
+    const { queue, server, delivered } = setup();
+    const waiting: ReturnType<typeof deferred<Id<"media">>>[] = [];
+    let running = 0;
+    let most = 0;
+    server.upload.mockImplementation((...args: unknown[]) => {
+      const one = deferred<Id<"media">>();
+      waiting.push(one);
+      most = Math.max(most, ++running);
+      (args[2] as (fraction: number) => void)(waiting.length / 100);
+      return one.promise.finally(() => running--);
+    });
+    const sent = queue.send(bob, "", photos);
+    expect(waiting).toHaveLength(3);
+    expect(
+      queue.getState().items[0].photos.slice(0, 4).map(({ progress }) => progress),
+    ).toEqual([0.01, 0.02, 0.03, 0]);
+    for (let i = 0; i < 10; i++) {
+      await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(i));
+      waiting[i].resolve(`m${i}` as Id<"media">);
+    }
+    await sent;
+    expect(most).toBe(3);
+    expect(delivered[0].mediaIds).toEqual(photos.map((_, i) => `m${i}`));
+  });
+
+  test("a retry only uploads the ones that are missing", async () => {
+    const { queue, server, delivered } = setup();
+    server.upload
+      .mockResolvedValueOnce("a" as Id<"media">)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce("c" as Id<"media">);
+    await queue.send(bob, "trip", photos.slice(0, 5));
+    // The rest aren't started once one has failed.
+    const started = server.upload.mock.calls.length;
+    expect(started).toBeLessThan(5);
+    const [failed] = queue.getState().items;
+    expect(failed.error).toBeDefined();
+    expect(delivered).toEqual([]);
+    const stored = failed.photos.filter(({ mediaId }) => mediaId).length;
+    expect(stored).toBe(started - 1);
+
+    await queue.retry(failed.clientId);
+    expect(server.upload).toHaveBeenCalledTimes(started + 5 - stored);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].clientId).toBe(failed.clientId);
+    expect(delivered[0].mediaIds[0]).toBe("a");
+    expect(delivered[0].mediaIds[2]).toBe("c");
+    expect(new Set(delivered[0].mediaIds).size).toBe(5);
+  });
+
+  test("one that may have arrived is offered again with the same photos", async () => {
+    const { queue, server, delivered } = setup();
+    server.deliver.mockRejectedValueOnce(new Error("offline"));
+    await queue.send(bob, "", photos.slice(0, 3));
+    server.verify.mockRejectedValue(expired());
+    await queue.retry("client1");
+    expect(server.upload).toHaveBeenCalledTimes(3);
+    expect(delivered).toMatchObject([
+      { clientId: "client1", mediaIds: ids(1, 3) },
+    ]);
+  });
+
+  test("only the ones that expired are uploaded again", async () => {
+    const { queue, server, delivered } = setup();
+    server.deliver.mockRejectedValueOnce(
+      new ConvexError({
+        code: "photo_expired",
+        message: "Expired",
+        mediaIds: ["media2"],
+      }),
+    );
+    await queue.send(bob, "", photos.slice(0, 3));
+    expect(server.upload).toHaveBeenCalledTimes(4);
+    expect(delivered).toMatchObject([
+      { mediaIds: ["media1", "media4", "media3"] },
+    ]);
+  });
+
+  test("cancelling stops every upload, and removes the finished ones", async () => {
+    const { queue, server, texts } = setup();
+    const late = deferred<Id<"media">>();
+    const signals: AbortSignal[] = [];
+    server.upload
+      .mockResolvedValueOnce("done" as Id<"media">)
+      .mockImplementationOnce((...args: unknown[]) => {
+        signals.push(args[3] as AbortSignal);
+        return late.promise;
+      })
+      .mockImplementation((...args: unknown[]) => {
+        signals.push(args[3] as AbortSignal);
+        return new Promise(() => {});
+      });
+    queue.send(bob, "photos", photos);
+    const next = queue.send(bob, "next");
+    await vi.waitFor(() => expect(signals).toHaveLength(3));
+    queue.discard("client1");
+    await next;
+    expect(texts()).toEqual(["next"]);
+    expect(signals.every(({ aborted }) => aborted)).toBe(true);
+    expect(server.abandon.mock.calls).toEqual([[["done"]]]);
+    // One that finished anyway, and none after it is started.
+    late.resolve("late" as Id<"media">);
+    await vi.waitFor(() =>
+      expect(server.abandon.mock.lastCall).toEqual([["late"]]),
+    );
+    expect(server.upload).toHaveBeenCalledTimes(4);
+  });
+
+  test("nothing is removed for messages that were sent or are being delivered", async () => {
+    const { queue, server } = setup();
+    const delivery = deferred<Id<"messages">>();
+    server.deliver.mockReturnValueOnce(delivery.promise);
+    const sent = queue.send(bob, "", photos.slice(0, 2));
+    await vi.waitFor(() => expect(server.deliver).toHaveBeenCalled());
+    queue.discard("client1");
+    delivery.resolve("message1" as Id<"messages">);
+    await sent;
+    queue.discard("client1");
+    expect(server.abandon).not.toHaveBeenCalled();
   });
 });
 
@@ -271,7 +424,7 @@ describe("discarding a message that's being retried", () => {
   async function failed() {
     const context = setup();
     context.server.upload.mockRejectedValueOnce(new Error("offline"));
-    await context.queue.send(bob, "photo", photo);
+    await context.queue.send(bob, "photo", [photo]);
     return context;
   }
 
@@ -324,7 +477,7 @@ describe("discarding a message that's being retried", () => {
     server.deliver.mockRejectedValueOnce(expired());
     server.upload.mockResolvedValueOnce("media" as Id<"media">);
     const signal = stall(server);
-    queue.send(bob, "photo", photo);
+    queue.send(bob, "photo", [photo]);
     const next = queue.send(bob, "next");
     await vi.waitFor(() => expect(signal()).toBeDefined());
     queue.discard("client1");
@@ -338,7 +491,7 @@ describe("discarding a message that's being retried", () => {
     const upload = deferred<Id<"media">>();
     server.upload.mockReturnValueOnce(upload.promise);
     queue.retry("client1");
-    const other = queue.send(bob, "other", photo);
+    const other = queue.send(bob, "other", [photo]);
     queue.discard("client1");
     expect(one().aborted).toBe(true);
     upload.resolve("media" as Id<"media">);

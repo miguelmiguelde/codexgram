@@ -17,5 +17,9 @@ export function errorMessage(error: unknown): string {
 export const isPhotoExpired = (error: unknown) =>
   details(error)?.code === "photo_expired";
 
+/** Which uploads expired, or undefined if the server didn't say. */
+export const expiredPhotos = (error: unknown): string[] | undefined =>
+  details(error)?.mediaIds;
+
 /** Work cut short by signing out isn't worth an alert in the next session. */
 export const isSessionEnded = (error: unknown) => error instanceof SessionEnded;

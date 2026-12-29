@@ -2,23 +2,24 @@ import { Avatar } from "@/feed/ProfileRow";
 import type { Person } from "@/feed/profiles";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ChatPhoto, type BubblePhoto } from "./ChatPhoto";
+import { photoGap, photoRows } from "./photo-rows";
 import { clock } from "./time";
 
 export type BubbleMessage = {
   key: string;
   outgoing: boolean;
-  /** With a photo this is the caption, which may be empty. */
+  /** With photos this is the caption, which may be empty. */
   text: string;
-  photo?: BubblePhoto;
+  photos: readonly BubblePhoto[];
   createdAt: number;
   sending?: boolean;
   /** Offers to retry or delete a message that wasn't sent. */
   onFailed?: () => void;
-  /** Offered until a photo is ready and its message is being delivered. */
+  /** Offered until the photos are ready and their message is being delivered. */
   onCancelUpload?: () => void;
-  onOpenPhoto?: () => void;
-  /** Offers to delete a delivered message. */
-  onLongPress?: () => void;
+  onOpenPhoto?: (position: number) => void;
+  /** Offers to delete a delivered message, or the photo that was held. */
+  onLongPress?: (position?: number) => void;
 };
 
 type Props = {
@@ -30,17 +31,23 @@ type Props = {
 };
 
 export function Bubble({ message, sender, scale: s, day }: Props) {
-  const { outgoing, text, photo, createdAt, sending, onFailed } = message;
+  const { outgoing, text, photos, createdAt, sending, onFailed } = message;
   const { onCancelUpload, onLongPress } = message;
+  const several = photos.length > 1;
+  const uploading = photos.some(
+    ({ progress }) => progress !== undefined && progress < 1,
+  );
   const status = onFailed
     ? "Not sent. Tap for options."
     : sending
-      ? photo?.progress !== undefined && photo.progress < 1
-        ? "Uploading photo…"
+      ? uploading
+        ? several
+          ? "Uploading photos…"
+          : "Uploading photo…"
         : "Sending…"
       : clock(createdAt);
-  const content = [photo && "Photo", text].filter(Boolean).join(", ");
-  const label = `${outgoing ? "You" : sender.username}: ${content}, ${status}`;
+  const describe = (what?: string) =>
+    `${outgoing ? "You" : sender.username}: ${[what, text].filter(Boolean).join(", ")}, ${status}`;
   // One view, because an inverted list reverses the children of a row.
   return (
     <View>
@@ -54,11 +61,11 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
       <Pressable
         testID={`bubble-${message.key}`}
         onPress={onFailed}
-        onLongPress={onLongPress}
+        onLongPress={onLongPress && (() => onLongPress())}
         // A photo is its own button, with the same label.
-        accessible={!photo}
+        accessible={!photos.length}
         accessibilityRole={onFailed ? "button" : "text"}
-        accessibilityLabel={label}
+        accessibilityLabel={describe()}
         accessibilityHint={onLongPress && deleteHint}
         style={[
           styles.message,
@@ -78,24 +85,40 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
               backgroundColor: outgoing ? "#5652ff" : "#ececf1",
               borderRadius: 20 * s,
               overflow: "hidden",
-              opacity: onFailed || (sending && !photo) ? 0.6 : 1,
+              opacity: onFailed || (sending && !photos.length) ? 0.6 : 1,
             }}
           >
-            {photo && (
-              <ChatPhoto
-                photo={photo}
-                width={236 * s}
-                accessibilityLabel={label}
-                accessibilityHint={onLongPress && deleteHint}
-                onPress={() => (onFailed ?? message.onOpenPhoto)?.()}
-                onLongPress={onLongPress}
-              />
-            )}
+            {photoRows(photos.length, 236 * s).map(({ start, end, ...size }) => (
+              <View
+                key={start}
+                style={[styles.photos, start > 0 && { marginTop: photoGap }]}
+              >
+                {photos.slice(start, end).map((photo, i) => (
+                  <ChatPhoto
+                    key={photo.position}
+                    photo={photo}
+                    {...size}
+                    accessibilityLabel={describe(
+                      several
+                        ? `Photo ${start + i + 1} of ${photos.length}`
+                        : "Photo",
+                    )}
+                    accessibilityHint={onLongPress && deleteHint}
+                    onPress={() =>
+                      onFailed ? onFailed() : message.onOpenPhoto?.(photo.position)
+                    }
+                    onLongPress={
+                      onLongPress && (() => onLongPress(photo.position))
+                    }
+                  />
+                ))}
+              </View>
+            ))}
             {!!text && (
               <Text
                 style={{
                   // A long caption wraps instead of widening the photo.
-                  maxWidth: photo && 236 * s,
+                  maxWidth: photos.length ? 236 * s : undefined,
                   paddingHorizontal: outgoing ? 17 * s : 15 * s,
                   paddingVertical: 10 * s,
                   fontSize: 18 * s,
@@ -148,6 +171,7 @@ const deleteHint = "Touch and hold to delete";
 const styles = StyleSheet.create({
   day: { textAlign: "center", color: "#585b70", fontWeight: "500" },
   message: { marginBottom: 19 },
+  photos: { flexDirection: "row", gap: photoGap },
   status: { flexDirection: "row", alignItems: "center" },
   cancel: { color: "#5149ee", fontWeight: "600" },
   pair: { width: "100%", alignItems: "center" },

@@ -21,12 +21,16 @@ import {
 } from "./model/cloudinary";
 import { photoExpired } from "./model/errors";
 import { areMutual } from "./model/follows";
+import { maxPhotos } from "./model/photos";
 import { limit, limitEveryone } from "./model/limits";
 import { getViewer, requireViewer } from "./model/viewer";
 import { mediaPurpose } from "./schema";
 
 const DAY = 24 * 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
+// How long a move usually takes at most, so when to look for its file first. One
+// that takes longer is still found: see `openMoves`.
+const moving = 2 * MINUTE;
 
 const findUpload = (ctx: QueryCtx, mediaId: Id<"media">) =>
   ctx.db
@@ -39,6 +43,88 @@ const findMove = (ctx: QueryCtx, mediaId: Id<"media">) =>
     .query("mediaMoves")
     .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
     .unique();
+
+const openMovesOf = (ctx: QueryCtx, mediaId: Id<"media">) =>
+  ctx.db
+    .query("openMoves")
+    .withIndex("by_media", (q) => q.eq("mediaId", mediaId));
+
+const findTracked = (ctx: QueryCtx, mediaId: Id<"media">) =>
+  ctx.db
+    .query("trackedMoves")
+    .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
+    .unique();
+
+/**
+ * Makes `openMoves` complete for a photo. If a backend from before it may have
+ * left a move open, that one is added, because nobody will tell how it ended.
+ */
+async function trackMoves(
+  ctx: MutationCtx,
+  mediaId: Id<"media">,
+  maybeOpen: boolean,
+) {
+  if (await findTracked(ctx, mediaId)) return;
+  if (maybeOpen) await ctx.db.insert("openMoves", { mediaId });
+  await ctx.db.insert("trackedMoves", { mediaId });
+}
+
+/** Whether a chat photo's check has begun and wasn't confirmed. */
+const wasChecked = (upload: Doc<"uploads"> | null) =>
+  !upload || upload.checkingUntil > 0 || upload.attempts > 0;
+
+/** For when the file has been seen at its new address, so no move is left. */
+async function closeMoves(ctx: MutationCtx, mediaId: Id<"media">) {
+  for (const { _id } of await openMovesOf(ctx, mediaId).collect())
+    await ctx.db.delete("openMoves", _id);
+}
+
+async function stopTracking(ctx: MutationCtx, mediaId: Id<"media">) {
+  const tracked = await findTracked(ctx, mediaId);
+  if (tracked) await ctx.db.delete("trackedMoves", tracked._id);
+}
+
+const findFailures = (ctx: QueryCtx, deletionId: Id<"mediaDeletions">) =>
+  ctx.db
+    .query("deletionFailures")
+    .withIndex("by_deletion", (q) => q.eq("deletionId", deletionId))
+    .unique();
+
+/** Forgets about a file, with how often deleting it failed. */
+async function endDeletion(ctx: MutationCtx, id: Id<"mediaDeletions">) {
+  const failures = await findFailures(ctx, id);
+  if (failures) await ctx.db.delete("deletionFailures", failures._id);
+  await ctx.db.delete("mediaDeletions", id);
+}
+
+const findDeletion = (ctx: QueryCtx, publicId: string) =>
+  ctx.db
+    .query("mediaDeletions")
+    .withIndex("by_public_id", (q) => q.eq("publicId", publicId))
+    .unique();
+
+/** Everywhere a photo can have been moved to. */
+const destinationsOf = (mediaId: Id<"media">) => [
+  chatPublicIdFor(mediaId),
+  movedPublicIdFor(mediaId),
+];
+
+/**
+ * An older backend could stop looking for a photo at its new address while its
+ * deletion at the first one was still failing. That deletion is then the only
+ * trace of a move that can still finish, so this starts looking again. What the
+ * photo was for is gone, so it looks at both places it can be.
+ */
+async function adoptDeletion(ctx: MutationCtx, mediaId: Id<"media">) {
+  if (await findTracked(ctx, mediaId)) return;
+  if (await ctx.db.get("media", mediaId)) return;
+  await trackMoves(ctx, mediaId, true);
+  const places = destinationsOf(mediaId);
+  const queued = await Promise.all(places.map((id) => findDeletion(ctx, id)));
+  // One that's still queued names the right place, and is kept until it's found.
+  if (queued.some(Boolean)) return;
+  for (const place of places) await deleteFile(ctx, place, moving);
+}
 
 /** Signs one direct upload from the phone to Cloudinary. */
 export const authorizeUpload = mutation({
@@ -123,17 +209,24 @@ export const verify = action({
   args: { mediaId: v.id("media") },
   returns: v.null(),
   handler: async (ctx, { mediaId }) => {
-    const purpose: Doc<"media">["purpose"] | null = await ctx.runMutation(
-      internal.media.startCheck,
-      { mediaId },
-    );
-    if (!purpose) return null;
+    const check: {
+      purpose: Doc<"media">["purpose"];
+      moveId?: Id<"openMoves">;
+    } | null = await ctx.runMutation(internal.media.startCheck, { mediaId });
+    if (!check) return null;
+    const { purpose, moveId } = check;
     let status = 0;
+    let refused = false;
     let retryAt: number | undefined;
     try {
       let response: Response;
       if (purpose === "message") {
         response = await moveChatPhoto(mediaId);
+        // Only a clear no means that this move won't happen after all.
+        refused =
+          response.status >= 400 &&
+          response.status < 500 &&
+          response.status !== 408;
         // Already moved, if an earlier attempt stopped before saving the result.
         if (response.status === 404)
           response = await lookUp(chatPublicIdFor(mediaId));
@@ -159,7 +252,12 @@ export const verify = action({
     } catch (error) {
       console.error(`Cloudinary couldn't be reached for ${mediaId}`, error);
     }
-    await ctx.runMutation(internal.media.failCheck, { mediaId, retryAt });
+    await ctx.runMutation(internal.media.failCheck, {
+      mediaId,
+      purpose,
+      refusedMove: refused ? moveId : undefined,
+      retryAt,
+    });
     if (status === 404)
       throw new ConvexError("The photo didn’t finish uploading.");
     console.error(`Cloudinary verification failed: ${status}`);
@@ -170,11 +268,18 @@ export const verify = action({
 /**
  * Reserves the right to check the viewer's upload with Cloudinary, and returns
  * what it's for, or null once it's verified. Only one check runs at a time, and
- * failed ones have to wait longer and longer.
+ * failed ones have to wait longer and longer. A chat photo's move is noted here,
+ * before it's asked for, so it's never forgotten.
  */
 export const startCheck = internalMutation({
   args: { mediaId: v.id("media") },
-  returns: v.union(mediaPurpose, v.null()),
+  returns: v.union(
+    v.object({
+      purpose: mediaPurpose,
+      moveId: v.optional(v.id("openMoves")),
+    }),
+    v.null(),
+  ),
   handler: async (ctx, { mediaId }) => {
     const viewer = await requireViewer(ctx);
     const media = await ctx.db.get("media", mediaId);
@@ -195,6 +300,8 @@ export const startCheck = internalMutation({
       throw new ConvexError("Photos are busy right now. Try again later.");
     await limit(ctx, "verify", viewer._id);
     await limitEveryone(ctx, "allVerifications");
+    if (media.purpose === "message")
+      await trackMoves(ctx, mediaId, wasChecked(upload));
     const checkingUntil = now + MINUTE;
     if (upload) await ctx.db.patch("uploads", upload._id, { checkingUntil });
     else
@@ -204,7 +311,10 @@ export const startCheck = internalMutation({
         nextCheckAt: 0,
         checkingUntil,
       });
-    return media.purpose;
+    const { purpose } = media;
+    return purpose === "message"
+      ? { purpose, moveId: await ctx.db.insert("openMoves", { mediaId }) }
+      : { purpose };
   },
 });
 
@@ -212,10 +322,24 @@ const waitText = (ms: number) =>
   ms > MINUTE ? "a few minutes" : `${Math.max(2, Math.ceil(ms / 1000))} seconds`;
 
 export const failCheck = internalMutation({
-  args: { mediaId: v.id("media"), retryAt: v.optional(v.number()) },
+  args: {
+    mediaId: v.id("media"),
+    purpose: v.optional(mediaPurpose),
+    refusedMove: v.optional(v.id("openMoves")),
+    retryAt: v.optional(v.number()),
+  },
   returns: v.null(),
-  handler: async (ctx, { mediaId, retryAt }) => {
+  handler: async (ctx, { mediaId, purpose, refusedMove, retryAt }) => {
     const now = Date.now();
+    if (refusedMove && (await ctx.db.get("openMoves", refusedMove)))
+      await ctx.db.delete("openMoves", refusedMove);
+    // Removed during the check. The move may have worked, or still be about to,
+    // with only its answer lost. Older checks didn't say what the photo was for.
+    if (
+      (purpose ?? "message") === "message" &&
+      !(await ctx.db.get("media", mediaId))
+    )
+      await deleteFile(ctx, chatPublicIdFor(mediaId), moving);
     const upload = await findUpload(ctx, mediaId);
     if (upload)
       await ctx.db.patch("uploads", upload._id, {
@@ -293,6 +417,8 @@ export const markReady = internalMutation({
     // Removed while Cloudinary was moving it, so the cleanup may have missed it.
     if (!media) await deleteFile(ctx, chatPublicIdFor(mediaId));
     if (media?.status !== "pending") return null;
+    await closeMoves(ctx, mediaId);
+    await stopTracking(ctx, mediaId);
     await ctx.db.patch("media", mediaId, { status: "ready", ...details });
     const upload = await findUpload(ctx, mediaId);
     if (upload)
@@ -362,24 +488,37 @@ export async function discard(ctx: MutationCtx, mediaId: Id<"media">) {
   if (upload) await ctx.db.delete("uploads", upload._id);
   if (moved) await ctx.db.delete("mediaMoves", moved._id);
   await deleteFile(ctx, publicIdFor(mediaId));
-  if (media?.purpose === "message")
-    await deleteFile(ctx, chatPublicIdFor(mediaId));
-  else if (moved)
+  if (media?.purpose === "message") {
+    // A check that has begun, even one that failed, could still put the file
+    // there after a deletion.
+    const maybeOpen = media.status === "pending" && wasChecked(upload);
+    await trackMoves(ctx, mediaId, maybeOpen);
+    await deleteFile(ctx, chatPublicIdFor(mediaId), maybeOpen ? moving : 0);
+    return;
+  }
+  await trackMoves(ctx, mediaId, false);
+  if (moved) {
     // One that's still under way could put the file there after a deletion.
+    if (!moved.movedAt) await ctx.db.insert("openMoves", { mediaId });
     await deleteFile(
       ctx,
       movedPublicIdFor(mediaId),
       moved.movedAt ? 0 : MINUTE,
     );
+  }
 }
 
 /** Discards a photo once no message, post or profile shows it any more. */
 export async function discardUnused(ctx: MutationCtx, mediaId: Id<"media">) {
   const media = await ctx.db.get("media", mediaId);
   if (!media) return;
-  const [message, post, owner] = await Promise.all([
+  const [message, extra, post, owner] = await Promise.all([
     ctx.db
       .query("messages")
+      .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
+      .first(),
+    ctx.db
+      .query("messagePhotos")
       .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
       .first(),
     ctx.db
@@ -388,17 +527,40 @@ export async function discardUnused(ctx: MutationCtx, mediaId: Id<"media">) {
       .first(),
     ctx.db.get("profiles", media.ownerId),
   ]);
-  if (!message && !post && owner?.avatarMediaId !== mediaId)
+  if (!message && !extra && !post && owner?.avatarMediaId !== mediaId)
     await discard(ctx, mediaId);
 }
 
-/** Remembers the file until Cloudinary confirms that it's gone. */
+/**
+ * Removes chat photos that were uploaded for a message the member then gave up,
+ * instead of keeping them for a day. One that was sent after all stays.
+ */
+export const abandon = mutation({
+  args: { mediaIds: v.array(v.id("media")) },
+  returns: v.null(),
+  handler: async (ctx, { mediaIds }) => {
+    const viewer = await requireViewer(ctx);
+    for (const mediaId of mediaIds.slice(0, maxPhotos)) {
+      const media = await ctx.db.get("media", mediaId);
+      if (
+        media?.ownerId === viewer._id &&
+        media.purpose === "message" &&
+        media.status !== "attached"
+      )
+        await discardUnused(ctx, mediaId);
+    }
+    return null;
+  },
+});
+
+/**
+ * Remembers the file until Cloudinary confirms that it's gone. Asking again
+ * starts over: a deletion that's under way may have looked before the file got
+ * there, and its answer must not settle this one.
+ */
 async function deleteFile(ctx: MutationCtx, publicId: string, delay = 0) {
-  const queued = await ctx.db
-    .query("mediaDeletions")
-    .withIndex("by_public_id", (q) => q.eq("publicId", publicId))
-    .unique();
-  if (queued) return;
+  const queued = await findDeletion(ctx, publicId);
+  if (queued) await endDeletion(ctx, queued._id);
   const id = await ctx.db.insert("mediaDeletions", {
     publicId,
     attempts: 0,
@@ -410,50 +572,117 @@ async function deleteFile(ctx: MutationCtx, publicId: string, delay = 0) {
 // How long a scheduled deletion may take before the sweep starts it again.
 const grace = 15 * MINUTE;
 
-export const deletionTarget = internalQuery({
+/** Which photo a file belongs to, and whether it was being moved there. */
+function ownerOf(ctx: QueryCtx, publicId: string) {
+  const mediaId = ctx.db.normalizeId("media", publicId.split("/").at(-1)!);
+  return { mediaId, isMoved: !!mediaId && publicId !== publicIdFor(mediaId) };
+}
+
+/** What to delete. Never the file of a photo that still exists. */
+export const deletionTarget = internalMutation({
   args: { id: v.id("mediaDeletions") },
   returns: v.union(v.string(), v.null()),
-  handler: async (ctx, { id }) =>
-    (await ctx.db.get("mediaDeletions", id))?.publicId ?? null,
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get("mediaDeletions", id);
+    if (!row) return null;
+    const { mediaId, isMoved } = ownerOf(ctx, row.publicId);
+    if (!mediaId || !(await ctx.db.get("media", mediaId))) {
+      // Before asking Cloudinary, so it's kept whatever comes of that.
+      if (mediaId && !isMoved) await adoptDeletion(ctx, mediaId);
+      return row.publicId;
+    }
+    console.error(`${row.publicId} is in use, so it wasn't deleted`);
+    await endDeletion(ctx, id);
+    return null;
+  },
 });
 
 export const runDeletion = internalAction({
   args: { id: v.id("mediaDeletions") },
   returns: v.null(),
   handler: async (ctx, { id }) => {
-    const publicId: string | null = await ctx.runQuery(
+    const publicId: string | null = await ctx.runMutation(
       internal.media.deletionTarget,
       { id },
     );
     if (!publicId) return null;
     let error: string | undefined;
+    let missing = false;
     try {
       const response = await manage("destroy", { public_id: publicId });
       const result = response.ok && (await response.json()).result;
-      // Deleting a file that isn't there is a success.
+      missing = result === "not found";
       if (result !== "ok" && result !== "not found")
         error = `Cloudinary ${response.status} ${result || ""}`.trim();
     } catch (failure) {
       error = String(failure);
     }
-    await ctx.runMutation(internal.media.settleDeletion, { id, error });
+    await ctx.runMutation(internal.media.settleDeletion, {
+      id,
+      error,
+      missing,
+    });
     return null;
   },
 });
 
 export const settleDeletion = internalMutation({
-  args: { id: v.id("mediaDeletions"), error: v.optional(v.string()) },
+  args: {
+    id: v.id("mediaDeletions"),
+    error: v.optional(v.string()),
+    missing: v.optional(v.boolean()),
+  },
   returns: v.null(),
-  handler: async (ctx, { id, error }) => {
+  handler: async (ctx, { id, error, missing }) => {
     const row = await ctx.db.get("mediaDeletions", id);
     if (!row) return null;
+    const failures = await findFailures(ctx, id);
+    const { mediaId, isMoved } = ownerOf(ctx, row.publicId);
+    // One that an older backend had begun.
+    if (mediaId && !isMoved) await adoptDeletion(ctx, mediaId);
     if (!error) {
-      await ctx.db.delete("mediaDeletions", id);
+      if (mediaId && isMoved) {
+        // An older backend's deletion doesn't say whether it found anything,
+        // and one it queued doesn't say whether a move was open.
+        const unsure = missing !== false;
+        if (unsure) await trackMoves(ctx, mediaId, true);
+        if (unsure && (await openMovesOf(ctx, mediaId).first())) {
+          // It may still arrive. However late, the sweep keeps looking: after
+          // a minute, 2, 4, up to a day.
+          const looks = row.attempts - (failures?.total ?? 0);
+          const delay = Math.min(2 ** Math.max(looks, 0) * MINUTE, DAY);
+          if (failures?.inARow)
+            await ctx.db.patch("deletionFailures", failures._id, { inARow: 0 });
+          await ctx.db.patch("mediaDeletions", id, {
+            attempts: row.attempts + 1,
+            lastError: undefined,
+            overdueAt: Date.now() + delay,
+          });
+          return null;
+        }
+        await closeMoves(ctx, mediaId);
+        await lookAgain(ctx, mediaId, row.publicId);
+      }
+      await endDeletion(ctx, id);
+      if (mediaId) {
+        const places = [publicIdFor(mediaId), ...destinationsOf(mediaId)];
+        const left = await Promise.all(
+          places.map((place) => findDeletion(ctx, place)),
+        );
+        if (!left.some(Boolean)) await stopTracking(ctx, mediaId);
+      }
       return null;
     }
     console.error(`Deleting ${row.publicId} failed: ${error}`);
-    // A minute, 2, 4, up to a day, for as long as it takes.
-    const delay = Math.min(2 ** row.attempts * MINUTE, DAY);
+    // On its own scale, however rarely the file is looked for by now: after a
+    // minute, 2, 4, up to an hour, for as long as it takes.
+    const inARow = (failures?.inARow ?? 0) + 1;
+    const delay = Math.min(2 ** (inARow - 1) * MINUTE, 60 * MINUTE);
+    const total = (failures?.total ?? 0) + 1;
+    if (failures)
+      await ctx.db.patch("deletionFailures", failures._id, { inARow, total });
+    else
+      await ctx.db.insert("deletionFailures", { deletionId: id, inARow, total });
     await ctx.db.patch("mediaDeletions", id, {
       attempts: row.attempts + 1,
       lastError: error.slice(0, 300),
@@ -464,23 +693,90 @@ export const settleDeletion = internalMutation({
   },
 });
 
-/** Restarts deletions whose scheduled run was lost. Runs hourly. */
+/**
+ * Once a photo turned up at one address, nothing can arrive at the other. If
+ * that one was looked at first, its row would wait up to a day to find out, so
+ * it's looked at again now. It still only goes when Cloudinary has nothing there
+ * either. One that has an error or is due soon has, or gets, a run of its own.
+ */
+async function lookAgain(
+  ctx: MutationCtx,
+  mediaId: Id<"media">,
+  settled: string,
+) {
+  for (const place of destinationsOf(mediaId)) {
+    if (place === settled) continue;
+    const waiting = await findDeletion(ctx, place);
+    const soon = Date.now() + grace;
+    if (!waiting || waiting.lastError || waiting.overdueAt <= soon) continue;
+    // Not by the sweep as well.
+    await ctx.db.patch("mediaDeletions", waiting._id, {
+      overdueAt: soon,
+    });
+    await ctx.scheduler.runAfter(0, internal.media.runDeletion, {
+      id: waiting._id,
+    });
+  }
+}
+
+/**
+ * Restarts deletions whose scheduled run was lost, and looks again for files
+ * whose move is still open. Runs every half hour.
+ *
+ * Takes the longest overdue first, and goes on with the next batch until none
+ * is left. The pause keeps Cloudinary from getting them all at once. A row it
+ * starts isn't overdue again for a while, so no batch takes it a second time.
+ */
 export const sweepDeletions = internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    const now = Date.now();
-    const rows = await ctx.db
-      .query("mediaDeletions")
-      .withIndex("by_overdue", (q) => q.lt("overdueAt", now))
-      .take(100);
-    for (const { _id } of rows) {
-      await ctx.db.patch("mediaDeletions", _id, { overdueAt: now + grace });
-      await ctx.scheduler.runAfter(0, internal.media.runDeletion, { id: _id });
-    }
+    const planned = await ctx.db.query("deletionSweeps").first();
+    const next =
+      planned &&
+      (await ctx.db.system.get("_scheduled_functions", planned.next));
+    // The last one isn't through yet, and gets to everything itself.
+    if (next?.state.kind === "pending" || next?.state.kind === "inProgress")
+      return null;
+    await sweepBatchOf(ctx);
     return null;
   },
 });
+
+/** The batches after the first. Only for `sweepBatchOf` to schedule. */
+export const continueSweep = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    await sweepBatchOf(ctx);
+    return null;
+  },
+});
+
+async function sweepBatchOf(ctx: MutationCtx) {
+  const now = Date.now();
+  const rows = await ctx.db
+    .query("mediaDeletions")
+    .withIndex("by_overdue", (q) => q.lt("overdueAt", now))
+    .take(sweepBatch + 1);
+  for (const { _id } of rows.slice(0, sweepBatch)) {
+    await ctx.db.patch("mediaDeletions", _id, { overdueAt: now + grace });
+    await ctx.scheduler.runAfter(0, internal.media.runDeletion, { id: _id });
+  }
+  const planned = await ctx.db.query("deletionSweeps").first();
+  if (planned) await ctx.db.delete("deletionSweeps", planned._id);
+  if (rows.length > sweepBatch)
+    await ctx.db.insert("deletionSweeps", {
+      next: await ctx.scheduler.runAfter(
+        sweepPause,
+        internal.media.continueSweep,
+        {},
+      ),
+    });
+}
+
+const sweepBatch = 100;
+const sweepPause = 10_000;
 
 /** Finishes cleanups that the previous version had already scheduled. */
 export const destroy = internalAction({
