@@ -208,21 +208,104 @@ describe("a failure", () => {
   });
 });
 
-test("agreeing twice saves it once, and shows that it's busy", async () => {
-  let finish = () => {};
-  create.mockReturnValue(new Promise<void>((done) => (finish = done)));
-  hook.askSave(() => ({ path }));
-  hook.askSave(() => ({ path }));
-  const [first, second] = alert.mock.calls.map(
-    ([, , list]) => (list as Button[])[1].onPress!,
+describe("the question", () => {
+  const questions = () =>
+    titles().filter((title) => title === "Save this photo?").length;
+  const tapTwice = () => {
+    for (let i = 0; i < 2; i++) hook.askSave(() => ({ path }));
+  };
+
+  test("is asked once, however often the arrow is tapped", async () => {
+    tapTwice();
+    expect(questions()).toBe(1);
+    await press("Save");
+    expect(create).toHaveBeenCalledTimes(1);
+    // Once that's done, another can be saved.
+    tapTwice();
+    expect(questions()).toBe(2);
+  });
+
+  test.each<[string, () => unknown]>([
+    ["Cancel", () => press("Cancel")],
+    ["Android's back button", () => alert.mock.lastCall![3].onDismiss()],
+  ])("can be asked again after %s", async (_, cancel) => {
+    tapTwice();
+    await cancel();
+    expect(create).not.toHaveBeenCalled();
+    tapTwice();
+    expect(questions()).toBe(2);
+    await press("Save");
+    expect(titles().at(-1)).toBe("Photo saved");
+  });
+
+  test("isn't asked while a photo is being saved", async () => {
+    let finish = () => {};
+    create.mockReturnValue(new Promise<void>((done) => (finish = done)));
+    hook.askSave(() => ({ path }));
+    await press("Save");
+    expect(hook.isSaving).toBe(true);
+    tapTwice();
+    expect(questions()).toBe(1);
+    await act(async () => finish());
+    expect(hook.isSaving).toBe(false);
+    tapTwice();
+    expect(questions()).toBe(2);
+  });
+});
+
+describe("a photo that no longer exists", () => {
+  const gone = ["Photo not saved", "This photo is no longer available."];
+  const told = () => alert.mock.lastCall!.slice(0, 2);
+  const status = (text: string) =>
+    new Error(`Unable to download a file: response has status${text}`);
+
+  test.each([
+    ["iOS", " 404"],
+    ["Android", ": 404"],
+  ])("for the server is said to be unavailable (%s)", async (_, text) => {
+    phone.download.mockRejectedValue(status(text));
+    await save({ path });
+    expect(told()).toEqual(gone);
+    // A new token wouldn't help.
+    expect(phone.download).toHaveBeenCalledTimes(1);
+    expect(downloads()).toEqual([]);
+    expect(hook.isSaving).toBe(false);
+  });
+
+  test("is noticed on the second try too", async () => {
+    phone.download
+      .mockRejectedValueOnce(status(" 401"))
+      .mockRejectedValueOnce(status(" 404"));
+    await save({ path });
+    expect(told()).toEqual(gone);
+  });
+
+  test("on this phone, and wasn't delivered, is unavailable", async () => {
+    await save({ file: "file:///cache/ImagePicker/gone.jpg" });
+    expect(told()).toEqual(gone);
+    expect(phone.download).not.toHaveBeenCalled();
+  });
+
+  test("because it was deleted during a failed download is unavailable", async () => {
+    let places: PhotoPlaces | null = { path };
+    phone.download.mockImplementation(async () => {
+      places = null;
+      throw new Error("The connection was lost");
+    });
+    hook.askSave(() => places);
+    await press("Save");
+    expect(told()).toEqual(gone);
+  });
+
+  test.each([" 401", " 502", ": 500"])(
+    "isn't what other answers mean (%s)",
+    async (text) => {
+      phone.download.mockRejectedValue(status(text));
+      await save({ path });
+      expect(titles().at(-1)).toBe("Couldn’t save the photo");
+      expect(phone.download).toHaveBeenCalledTimes(2);
+    },
   );
-  await act(async () => first());
-  await act(async () => second());
-  expect(hook.isSaving).toBe(true);
-  await act(async () => finish());
-  expect(hook.isSaving).toBe(false);
-  expect(create).toHaveBeenCalledTimes(1);
-  expect(titles().filter((title) => title === "Photo saved")).toHaveLength(1);
 });
 
 describe("signing out", () => {

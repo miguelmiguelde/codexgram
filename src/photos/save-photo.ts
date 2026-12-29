@@ -19,16 +19,28 @@ async function askPermission() {
   return await requestPermissionsAsync(true, ["photo"]);
 }
 
+const showGone = () =>
+  Alert.alert("Photo not saved", "This photo is no longer available.");
+
 /** Loaded when it's needed: builds from before it was added don't have it. */
 async function addToGallery(uri: string) {
   const { Asset } = await import("expo-media-library");
   await Asset.create(uri);
 }
 
+/** The photo isn't there any more, so trying again won't help. */
+class Gone extends Error {}
+
+/** All that Expo tells of the backend's answer, on both platforms. */
+const isMissing = (error: unknown) =>
+  /response has status:? 404\b/.test(String(error));
+
 /** Saves the open photo to the phone's gallery, after asking. */
 export function useSavePhoto() {
   const { photoToken, signal } = useSessionState();
   const busy = useRef(false);
+  /** Whether the question is open. Only one is, however often it's tapped. */
+  const asking = useRef(false);
   const [isSaving, setSaving] = useState(false);
 
   /** As the member, so the backend decides whether they may still have it. */
@@ -62,12 +74,12 @@ export function useSavePhoto() {
     }
     if (file && new File(file).exists) await addToGallery(file);
     else {
-      if (!path) throw new Error("The photo's file is gone");
+      if (!path) throw new Gone();
       const copy = newDownload();
       try {
         // Tokens last a minute, so the first failure may just be an old one.
         await download(path, copy, false).catch((error) => {
-          if (signal.aborted) throw error;
+          if (signal.aborted || isMissing(error)) throw error;
           return download(path, copy, true);
         });
         // Signed out in the meantime.
@@ -90,16 +102,16 @@ export function useSavePhoto() {
     async function start() {
       if (busy.current || signal.aborted) return;
       const places = find();
-      if (!places) {
-        Alert.alert("Photo not saved", "This photo is no longer available.");
-        return;
-      }
+      if (!places) return showGone();
       busy.current = true;
       setSaving(true);
       try {
         await save(places);
       } catch (error) {
         if (signal.aborted) return;
+        // It may also have been deleted while it was being saved.
+        if (error instanceof Gone || isMissing(error) || !find())
+          return showGone();
         console.warn("Couldn't save a photo", error);
         Alert.alert(
           "Couldn’t save the photo",
@@ -110,14 +122,24 @@ export function useSavePhoto() {
         setSaving(false);
       }
     }
+    if (asking.current || busy.current) return;
+    asking.current = true;
+    const close = () => void (asking.current = false);
     Alert.alert(
       "Save this photo?",
       "It will be added to your device’s photo gallery.",
       [
-        { text: "Cancel", style: "cancel" },
-        { text: "Save", onPress: () => void start() },
+        { text: "Cancel", style: "cancel", onPress: close },
+        {
+          text: "Save",
+          onPress: () => {
+            close();
+            void start();
+          },
+        },
       ],
-      { cancelable: true },
+      // Android can also close it without a button.
+      { cancelable: true, onDismiss: close },
     );
   }
 
