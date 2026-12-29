@@ -7,6 +7,7 @@ const newPhone = () => ({
   /** What Android kept of an interrupted choice. */
   pending: null as { assets: Photo[]; canceled?: boolean } | null,
   gallery: vi.fn(),
+  download: vi.fn(),
   camera: vi.fn(),
   /** Holds back changes to the secure store. */
   storing: undefined as ((key: string) => Promise<void> | undefined) | undefined,
@@ -47,6 +48,7 @@ export function resetPhone() {
   phone.onDisk.clear();
   phone.unreadable = undefined;
   phone.fails = undefined;
+  phone.download.mockReset();
   phone.gallery.mockReset().mockImplementation(never);
   phone.camera.mockReset().mockImplementation(never);
 }
@@ -90,9 +92,13 @@ export const secureStore = {
 
 class File {
   uri: string;
-  constructor(...parts: string[]) {
-    this.uri = parts.join("/");
+  constructor(...parts: (string | { uri: string })[]) {
+    this.uri = parts
+      .map((part) => (typeof part === "string" ? part : part.uri))
+      .join("/");
   }
+  static downloadFileAsync = (url: string, to: File, options: object) =>
+    phone.download(url, to, options);
   get exists() {
     return phone.files.has(this.uri);
   }
@@ -140,6 +146,9 @@ class Directory {
   }
   get exists() {
     return this.list().length > 0;
+  }
+  create() {
+    attempt("write", this.uri);
   }
   delete() {
     for (const file of this.list()) file.delete();

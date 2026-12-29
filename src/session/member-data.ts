@@ -1,6 +1,7 @@
 import { File, Paths } from "expo-file-system";
 import { Image } from "expo-image";
 import * as SecureStore from "expo-secure-store";
+import { forgetDownloads } from "@/photos/downloads";
 import { forgetOthers, forgetPicker, pickedFiles } from "@/photos/picker";
 import { inTurn } from "@/photos/picker-lock";
 import { cleanUp } from "./cleanup";
@@ -79,6 +80,7 @@ function step(work: Promise<unknown>) {
 export function clearMemberData() {
   const mark = `${Date.now()} ${Math.random()}`;
   const choice = step(forgetPicker());
+  const downloads = tryTo(forgetDownloads);
   // Listed before anyone else can add to them.
   const listed = tryTo(pickedFiles);
   const files = step(
@@ -96,6 +98,7 @@ export function clearMemberData() {
       ...imageCaches,
       "picked photos": files,
       "unfinished photo choice": choice,
+      "downloaded photos": downloads,
     },
     setPending: (pending) =>
       pending
@@ -110,6 +113,8 @@ export function clearMemberData() {
  * may have signed in and chosen photos since. Those stay, to be recovered.
  */
 export async function finishClearing(userId: string) {
+  // From before this launch, whoever it was. Nothing is being saved yet.
+  const downloads = tryTo(forgetDownloads);
   let mark: string | null = null;
   // Reserved at once too, so no choice can start or be recovered before it.
   const picked = step(
@@ -130,7 +135,11 @@ export async function finishClearing(userId: string) {
   if (!mark) return;
   const found = mark;
   await cleanUp({
-    steps: { ...imageCaches, "picked photos": picked },
+    steps: {
+      ...imageCaches,
+      "picked photos": picked,
+      "downloaded photos": downloads,
+    },
     setPending: async (pending) => {
       if (!pending) await removeMark(found);
     },

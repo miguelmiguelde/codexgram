@@ -53,6 +53,8 @@ type ViewerProps = {
   /** Called with the key of the photo to open. */
   onStep?: (key: string) => void;
   onDelete?: () => void;
+  onSave?: () => void;
+  isSaving?: boolean;
   /** Where Close leads when the viewer was opened from a link. */
   fallback: "/home" | "/messages";
 };
@@ -64,6 +66,8 @@ export function PhotoViewer({
   next,
   onStep,
   onDelete,
+  onSave,
+  isSaving,
   fallback,
 }: ViewerProps) {
   const { width, height } = useWindowDimensions();
@@ -111,6 +115,16 @@ export function PhotoViewer({
           style={{ top: middle, right: insets.right + 10 }}
         />
       )}
+      {onSave && (
+        <RoundButton
+          testID="save-photo"
+          label="Save photo to gallery"
+          icon={{ ios: "arrow.down.to.line", android: "download", web: "download" }}
+          onPress={onSave}
+          busy={isSaving}
+          style={{ top, left: insets.left + 16 }}
+        />
+      )}
       {onDelete && (
         <RoundButton
           testID="delete-photo"
@@ -138,12 +152,14 @@ function RoundButton({
   label,
   icon,
   onPress,
+  busy = false,
   style,
 }: {
   testID: string;
   label: string;
   icon: SymbolViewProps["name"];
   onPress: () => void;
+  busy?: boolean;
   style: ViewStyle;
 }) {
   return (
@@ -151,11 +167,17 @@ function RoundButton({
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ busy, disabled: busy }}
       hitSlop={6}
+      disabled={busy}
       onPress={onPress}
       style={[styles.button, style]}
     >
-      <SymbolView name={icon} size={23} weight="semibold" tintColor="white" />
+      {busy ? (
+        <ActivityIndicator color="white" />
+      ) : (
+        <SymbolView name={icon} size={23} weight="semibold" tintColor="white" />
+      )}
     </Pressable>
   );
 }
