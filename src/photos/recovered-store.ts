@@ -5,6 +5,7 @@ import {
   parseRecovered,
   type Interrupted,
 } from "./picker-purpose";
+import { writeWhole } from "./write-whole";
 
 /**
  * Interrupted choices that no screen has taken yet, oldest first. They're in a
@@ -70,15 +71,15 @@ export async function updateRecovered(
   const next = files().find(({ uri }) => uri !== last?.file.uri)!;
   try {
     if (last || list.length) {
-      const text = JSON.stringify({
-        number: (last?.number ?? 0) + 1,
-        isChecked: true,
-        list,
-      });
-      await next.write(text);
       // The other copies are deleted after this, so it has to be all there.
-      if ((await next.text()) !== text)
-        throw new Error("The list wasn't stored completely");
+      await writeWhole(
+        next,
+        JSON.stringify({
+          number: (last?.number ?? 0) + 1,
+          isChecked: true,
+          list,
+        }),
+      );
     }
   } catch (error) {
     if (list.length) throw error;
@@ -129,7 +130,7 @@ export async function saveTaken(ids: string[]) {
       ))(),
     (async () => {
       const file = takenFile();
-      await file.write(add(file.exists ? await file.text() : null));
+      await writeWhole(file, add(file.exists ? await file.text() : null));
     })(),
   ]);
   if (results.every(({ status }) => status === "rejected"))

@@ -5,7 +5,7 @@ const newPhone = () => ({
   secure: new Map<string, string>(),
   files: new Map<string, { text: string; modifiedAt: number }>(),
   /** What Android kept of an interrupted choice. */
-  pending: null as { assets: Photo[] } | null,
+  pending: null as { assets: Photo[]; canceled?: boolean } | null,
   gallery: vi.fn(),
   camera: vi.fn(),
   /** Holds back changes to the secure store. */

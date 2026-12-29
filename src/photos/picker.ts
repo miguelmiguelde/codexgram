@@ -39,6 +39,7 @@ import {
   updateRecovered,
   without,
 } from "./recovered-store";
+import { writeWhole } from "./write-whole";
 
 export type Photo = ImagePicker.ImagePickerAsset;
 export type { ChatDraft, PickerPurpose } from "./picker-purpose";
@@ -53,6 +54,46 @@ const square: ImagePicker.ImagePickerOptions = {
   allowsEditing: true,
   aspect: [1, 1],
 };
+
+/**
+ * The same record as in the secure store, which can say it has one that never
+ * reached the disk. Written once, before anything opens, and not added to after
+ * that: writing empties a file first, and this may be the only copy.
+ */
+const recordFile = () => new File(Paths.cache, "chat-choice.json");
+
+/** What `file` has, if it's a record. Null if it was cut short. */
+async function recordInFile() {
+  const file = recordFile();
+  const text = file.exists ? await file.text() : "";
+  return parsePurpose(text) ? text : null;
+}
+
+/**
+ * What the choice that's kept is for. The store's says more, but only counts if
+ * it's for the same choice as the file's, which was read back when written.
+ * Throws if either can't be read right now.
+ */
+async function readRecord() {
+  const inStore = await SecureStore.getItemAsync(key);
+  const inFile = await recordInFile();
+  if (!inFile) return inStore;
+  return inStore && choiceId(inStore) === choiceId(inFile) ? inStore : inFile;
+}
+
+/** Throws if it's not in both. */
+async function writeRecord(record: string) {
+  const file = recordFile();
+  const [inFile, inStore] = await Promise.allSettled([
+    (async () => {
+      if (Platform.OS === "android") await writeWhole(file, record);
+    })(),
+    SecureStore.setItemAsync(key, record),
+  ]);
+  if (inFile.status === "rejected" && file.exists) file.delete();
+  for (const one of [inFile, inStore])
+    if (one.status === "rejected") throw one.reason;
+}
 
 // Too big for the secure store. It's next to the photos it names, in this app's
 // private cache, and only there while the gallery or camera is open.
@@ -91,7 +132,7 @@ async function readTakenOnce() {
   isTakenRead = isAll;
   // Files that nothing refers to any more.
   await sweepRecovered().catch(() => {});
-  if (isAll && !recordOwner() && !(await SecureStore.getItemAsync(key)))
+  if (isAll && !recordOwner() && !(await readRecord()))
     await clearSaved().catch(() => {});
 }
 
@@ -102,8 +143,10 @@ export function forgetPicker() {
     setRecordOwner(null);
     // By ID, so that nothing comes back if it can't be deleted now.
     for (const { id } of await readRecovered().catch(() => [])) taken.add(id);
-    const saved = await SecureStore.getItemAsync(key).catch(() => null);
-    if (saved) taken.add(choiceId(saved));
+    for (const read of [() => SecureStore.getItemAsync(key), recordInFile]) {
+      const saved = await read().catch(() => null);
+      if (saved) taken.add(choiceId(saved));
+    }
     await dropHandedOver();
     // Each even if another fails.
     let failure: unknown;
@@ -129,7 +172,7 @@ export async function forgetOthers(userId: string) {
     return mine;
   });
   await sweepRecovered();
-  const saved = await SecureStore.getItemAsync(key);
+  const saved = await readRecord();
   if (saved && !taken.has(choiceId(saved)) && parsePurpose(saved, userId))
     return true;
   await dropHandedOver();
@@ -158,7 +201,7 @@ async function dropTaken(evenNow = false) {
     await updateRecovered((all) => without(all, ({ id }) => ids.has(id)));
     if (!recordOwner()) {
       // Still there if it couldn't be cleared at the time.
-      const saved = await SecureStore.getItemAsync(key);
+      const saved = await readRecord();
       if (saved && ids.has(choiceId(saved))) await clearSaved();
     }
   } catch (error) {
@@ -196,7 +239,7 @@ async function addToRecord(
   id: string,
   more: { chosen: Photo[]; lost?: true } | { tries: number },
 ) {
-  const saved = await SecureStore.getItemAsync(key);
+  const saved = await readRecord();
   if (!saved || choiceId(saved) !== id)
     throw new Error("The choice's record is gone");
   await SecureStore.setItemAsync(
@@ -208,13 +251,22 @@ async function addToRecord(
 /** Only to be called in turn, by whoever owns the record. */
 async function clearSaved() {
   await noting;
-  try {
-    for (const file of [draftFile(), beforeCameraFile(), handedOverFile()])
+  let failure: unknown;
+  // Each even if another fails.
+  for (const file of [
+    recordFile(),
+    draftFile(),
+    beforeCameraFile(),
+    handedOverFile(),
+  ])
+    try {
       if (file.exists) file.delete();
-  } finally {
-    setRecordOwner(null);
-    await SecureStore.deleteItemAsync(key);
-  }
+    } catch (error) {
+      failure ??= error;
+    }
+  setRecordOwner(null);
+  await SecureStore.deleteItemAsync(key);
+  if (failure) throw failure;
 }
 
 /**
@@ -225,7 +277,8 @@ async function keepDraft(draft: string, message: ChatDraft) {
   if (Platform.OS !== "android") return;
   const { text, photos, held } = message;
   try {
-    await draftFile().write(
+    await writeWhole(
+      draftFile(),
       JSON.stringify({ draft, isChecked: true, text, photos, held }),
     );
   } catch (error) {
@@ -238,7 +291,7 @@ async function keepBeforeCamera(choice: string) {
   if (Platform.OS !== "android") return;
   try {
     const uris = pickedFiles().map(({ uri }) => uri);
-    await beforeCameraFile().write(JSON.stringify({ choice, uris }));
+    await writeWhole(beforeCameraFile(), JSON.stringify({ choice, uris }));
   } catch (error) {
     console.warn("Couldn't list the earlier photos", error);
   }
@@ -295,8 +348,8 @@ async function resultOf(launch: () => Promise<ImagePicker.ImagePickerResult>) {
       throw error;
     throw new NotAdded(String(error));
   }
-  if (result.canceled) return [];
-  if (!result.assets?.length) throw new NotAdded("There's no photo in it");
+  if (result?.canceled) return [];
+  if (!result?.assets?.length) throw new NotAdded("There's no photo in it");
   return result.assets;
 }
 
@@ -334,13 +387,13 @@ async function open(
         await keepDraft(purpose.draft, draft);
       if (cameraAt) await keepBeforeCamera(id);
       try {
-        await SecureStore.setItemAsync(
-          key,
-          JSON.stringify({ ...purpose, cameraAt, choice: id }),
-        );
+        await writeRecord(JSON.stringify({ ...purpose, cameraAt, choice: id }));
       } catch (error) {
-        if (Platform.OS === "android" && draft && hasMessage(draft))
-          throw error;
+        if (Platform.OS !== "android") return;
+        if (draft && hasMessage(draft)) throw error;
+        // Only a photo to lose. But it mustn't end up with an older choice.
+        const left = await readRecord();
+        if (left && choiceId(left) !== id) throw error;
       }
     });
     if (currentChoice() !== mine) return [];
@@ -529,11 +582,17 @@ const unreadTaken = "Can't tell yet what was recovered before";
 const warnUnsaved = (error: unknown) =>
   console.warn("Couldn't store the interrupted choices", error);
 
-const withItsFiles = (one: Interrupted): Interrupted => ({
-  ...one,
-  photos: withFiles({ text: "", photos: one.photos }).photos,
-  draft: one.draft && withDraftFiles(one.draft),
-});
+/** If none of the chosen photos is there any more, the member is told. */
+function withItsFiles(one: Interrupted): Interrupted {
+  const { photos } = withFiles({ text: "", photos: one.photos });
+  const isLost = one.photos.length > 0 && !photos.length && !one.retake;
+  return {
+    ...one,
+    photos,
+    draft: one.draft && withDraftFiles(one.draft),
+    ...(isLost && { isLost }),
+  };
+}
 
 const hasMessage = (draft: ChatDraft) =>
   !isEmpty(draft) || !!draft.held?.some((one) => !isEmpty(one));
@@ -553,7 +612,7 @@ const hasContent = ({
  */
 async function setAside(userId: string) {
   if (Platform.OS !== "android") return;
-  const saved = await SecureStore.getItemAsync(key);
+  const saved = await readRecord();
   if (!saved) return;
   if (!isTakenRead) {
     // What Android handed over is safe by then, but it isn't delivered.
@@ -577,9 +636,11 @@ async function setAside(userId: string) {
               ...all.filter(
                 (one) =>
                   one.purpose.userId === userId &&
-                  // Only chats have room for more than one.
+                  // Only chats have room for more than one. A photo that was
+                  // lost doesn't replace one that wasn't.
                   (purpose.kind === "chat" ||
-                    one.purpose.kind !== purpose.kind),
+                    one.purpose.kind !== purpose.kind ||
+                    (found.isLost && one.photos.length > 0)),
               ),
               found,
             ]
@@ -615,16 +676,16 @@ let handedOver:
   | undefined;
 
 /**
- * Android has nothing left after this, even if it fails. It only has something
- * if the member chose it: a gallery that was just closed leaves nothing.
+ * Android has nothing left after this, even if it fails. A gallery that was just
+ * closed leaves nothing, or says so. Anything else without photos is a failure.
  */
 async function askAndroid(): Promise<Chosen> {
   try {
     const result = await ImagePicker.getPendingResultAsync();
-    return {
-      photos: (result && "assets" in result && result.assets) || [],
-      isLost: !!result && "code" in result,
-    };
+    if (!result || ("canceled" in result && result.canceled))
+      return { photos: [], isLost: false };
+    const photos = ("assets" in result && result.assets) || [];
+    return { photos, isLost: !photos.length };
   } catch (error) {
     console.warn("Couldn't read the chosen photos", error);
     return { photos: [], isLost: true };
@@ -647,7 +708,7 @@ async function dropHandedOver() {
  */
 async function keepHandedOver(userId: string) {
   if (Platform.OS !== "android") return;
-  const saved = await SecureStore.getItemAsync(key);
+  const saved = await readRecord();
   if (!saved || !parsePurpose(saved, userId)) return dropHandedOver();
   const id = choiceId(saved);
   if (handedOver?.id !== id) {
@@ -669,7 +730,10 @@ async function keepPhotos(id: string, userId: string) {
   };
   const [file, record] = await Promise.allSettled([
     (async () =>
-      handedOverFile().write(JSON.stringify({ choice: id, userId, ...more })))(),
+      writeWhole(
+        handedOverFile(),
+        JSON.stringify({ choice: id, userId, ...more }),
+      ))(),
     addToRecord(id, more),
   ]);
   mine.isInFile = file.status === "fulfilled";
@@ -732,7 +796,8 @@ async function collect(saved: string, id: string, purpose: PickerPurpose) {
       !chosen.length &&
       !shot?.photo && { isLost: true as const }),
   };
-  return hasContent(found) ? found : null;
+  const usable = withItsFiles(found);
+  return hasContent(usable) ? usable : null;
 }
 
 /**

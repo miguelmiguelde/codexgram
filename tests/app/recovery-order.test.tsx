@@ -250,3 +250,24 @@ test.each(["post", "avatar"] as const)(
     expect(phone.secure.size).toBe(0);
   },
 );
+
+test.each([
+  ["post", "post-sheet", "post-close"],
+  ["avatar", "editor", "editor-close"],
+] as const)(
+  "a %s photo that was recovered outlives a later one that couldn't be read",
+  async (kind, editor, close) => {
+    await interrupted({ kind, userId: "u1" }, { kind, userId: "u1" });
+    phone.unreadable = "thrown";
+    await start();
+    await pass(1);
+    // First that the new one is missing, then the one from before.
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(find(editor)!.dataset.uri).toContain(kind);
+    await tap(close);
+    await comeBack();
+    expect(find(editor)).toBe(null);
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(phone.secure.size).toBe(0);
+  },
+);
