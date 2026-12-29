@@ -25,6 +25,8 @@ const app = vi.hoisted(() => ({
   },
 }));
 
+// Dialogs waiting for their turn have their own tests. See alert.test.ts.
+vi.mock("@/alert", () => ({ Alert: { alert: (...args: unknown[]) => alert(...args) }, forgetAlerts() {} }));
 vi.mock("react-native", async () =>
   (await import("./react-native")).reactNative({
     alert: (...args) => alert(...args),
@@ -53,6 +55,7 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => children,
+  useSafeAreaInsets: () => ({ bottom: 0 }),
 }));
 vi.mock("convex/react", async (original) => ({
   ...(await original<object>()),
@@ -69,9 +72,12 @@ vi.mock("@/feed/use-photo-upload", () => ({
   usePhotoUpload: () => ({ send: upload, verify: async () => null }),
 }));
 vi.mock("@/feed/FeedSession", () => ({ useFeedSession: () => useSession() }));
-vi.mock("@/session/ConvexSession", () => ({
-  useSessionState: () => ({ userId: "u1", photoToken: { peek: () => "t" } }),
-}));
+vi.mock("@/session/ConvexSession", () => {
+  const { signal } = new AbortController();
+  return {
+    useSessionState: () => ({ userId: "u1", signal, photoToken: { peek: () => "t" } }),
+  };
+});
 vi.mock("@/photos/MemberPhoto", () => ({ useMemberPhoto: () => ({}) }));
 vi.mock("@/feed/open-profile", () => ({ openProfile: () => {} }));
 

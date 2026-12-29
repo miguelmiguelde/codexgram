@@ -3,7 +3,9 @@ import { act, type ReactNode } from "react";
 // @ts-expect-error The app itself has no use for its types.
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { useSavePhoto, type PhotoPlaces } from "@/photos/save-photo";
+import { forgetAlerts } from "@/alert";
+import type { PhotoPlaces } from "@/photos/gallery";
+import { useSavePhoto } from "@/photos/save-photo";
 import { clearMemberData, finishClearing } from "@/session/member-data";
 import { phone, photo, resetPhone } from "./phone";
 
@@ -15,6 +17,10 @@ vi.mock("react-native", () => ({
   Alert: { alert: (...args: unknown[]) => alert(...args) },
   Linking: { openSettings: () => openSettings() },
   Platform: os,
+  AppState: {
+    currentState: "active",
+    addEventListener: () => ({ remove() {} }),
+  },
 }));
 vi.mock("expo-secure-store", async () => (await import("./phone")).secureStore);
 vi.mock("expo-file-system", async () => (await import("./phone")).fileSystem);
@@ -30,6 +36,8 @@ vi.mock("expo-media-library", () => ({
 }));
 vi.mock("@/config", () => ({ config: { convexSiteUrl: "https://site" } }));
 const getToken = vi.fn();
+/** Whether the server still has a photo, for one that's on this phone. */
+const fetchMock = vi.fn();
 let session = new AbortController();
 vi.mock("@/session/ConvexSession", () => ({
   useSessionState: () => ({
@@ -59,7 +67,7 @@ const press = (text: string) =>
 const titles = () => alert.mock.calls.map(([title]) => title);
 /** Taps the arrow and agrees. */
 async function save(places: PhotoPlaces | null) {
-  hook.askSave(() => places);
+  hook.askSave("m1/2", () => places);
   await press("Save");
 }
 
@@ -67,9 +75,12 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   resetPhone();
+  forgetAlerts();
   Object.assign(os, { OS: "ios", Version: "27.3" });
   session = new AbortController();
   alert.mockReset();
+  vi.stubGlobal("fetch", fetchMock);
+  fetchMock.mockReset().mockResolvedValue({ ok: true, status: 200 });
   openSettings.mockReset();
   ask.mockReset().mockResolvedValue({ granted: true, canAskAgain: true });
   create.mockReset().mockResolvedValue({});
@@ -85,7 +96,7 @@ afterEach(async () => {
 });
 
 test("nothing happens until the member agrees, or if they don't", async () => {
-  hook.askSave(() => ({ path }));
+  hook.askSave("m1/2", () => ({ path }));
   expect(titles()).toEqual(["Save this photo?"]);
   expect(buttons().map(({ text }) => text)).toEqual(["Cancel", "Save"]);
   await press("Cancel");
@@ -117,6 +128,13 @@ test("a photo sent from this phone is saved from its file, which stays", async (
   const { uri } = photo("mine");
   await save({ file: uri, path });
   expect(create.mock.calls).toEqual([[uri]]);
+  // Only asked whether it's still there.
+  expect(fetchMock.mock.calls).toMatchObject([
+    [
+      "https://site/chat-photos/m1/thumbnail/2",
+      { headers: { Authorization: "Bearer old" } },
+    ],
+  ]);
   expect(phone.download).not.toHaveBeenCalled();
   expect(phone.files.has(uri)).toBe(true);
 });
@@ -189,7 +207,7 @@ describe("a failure", () => {
     await save({ path });
     expect(titles()).toEqual(["Save this photo?", "Couldn’t save the photo"]);
     expect(downloads()).toEqual([]);
-    expect(hook.isSaving).toBe(false);
+    expect(hook.isSaving("m1/2")).toBe(false);
     phone.download.mockImplementation(write);
     create.mockResolvedValue({});
     getToken.mockResolvedValue("token");
@@ -212,7 +230,7 @@ describe("the question", () => {
   const questions = () =>
     titles().filter((title) => title === "Save this photo?").length;
   const tapTwice = () => {
-    for (let i = 0; i < 2; i++) hook.askSave(() => ({ path }));
+    for (let i = 0; i < 2; i++) hook.askSave("m1/2", () => ({ path }));
   };
 
   test("is asked once, however often the arrow is tapped", async () => {
@@ -241,13 +259,13 @@ describe("the question", () => {
   test("isn't asked while a photo is being saved", async () => {
     let finish = () => {};
     create.mockReturnValue(new Promise<void>((done) => (finish = done)));
-    hook.askSave(() => ({ path }));
+    hook.askSave("m1/2", () => ({ path }));
     await press("Save");
-    expect(hook.isSaving).toBe(true);
+    expect(hook.isSaving("m1/2")).toBe(true);
     tapTwice();
     expect(questions()).toBe(1);
     await act(async () => finish());
-    expect(hook.isSaving).toBe(false);
+    expect(hook.isSaving("m1/2")).toBe(false);
     tapTwice();
     expect(questions()).toBe(2);
   });
@@ -269,7 +287,7 @@ describe("a photo that no longer exists", () => {
     // A new token wouldn't help.
     expect(phone.download).toHaveBeenCalledTimes(1);
     expect(downloads()).toEqual([]);
-    expect(hook.isSaving).toBe(false);
+    expect(hook.isSaving("m1/2")).toBe(false);
   });
 
   test("is noticed on the second try too", async () => {
@@ -292,7 +310,7 @@ describe("a photo that no longer exists", () => {
       places = null;
       throw new Error("The connection was lost");
     });
-    hook.askSave(() => places);
+    hook.askSave("m1/2", () => places);
     await press("Save");
     expect(told()).toEqual(gone);
   });
@@ -308,6 +326,44 @@ describe("a photo that no longer exists", () => {
   );
 });
 
+describe("a photo that's still on this phone", () => {
+  const answer = (status: number) => ({ ok: status < 300, status });
+
+  test("isn't saved once the server doesn't have it", async () => {
+    const { uri } = photo("mine");
+    fetchMock.mockResolvedValue(answer(404));
+    await save({ file: uri, path });
+    expect(alert.mock.lastCall!.slice(0, 2)).toEqual([
+      "Photo not saved",
+      "This photo is no longer available.",
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["without a connection", () => fetchMock.mockRejectedValue(new TypeError("offline"))],
+    ["while the server fails", () => fetchMock.mockResolvedValue(answer(502))],
+  ])("isn't saved %s, and can be tried again", async (_, fail) => {
+    const { uri } = photo("mine");
+    fail();
+    await save({ file: uri, path });
+    expect(titles().at(-1)).toBe("Couldn’t save the photo");
+    expect(create).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(answer(401)).mockResolvedValue(answer(200));
+    await save({ file: uri, path });
+    expect(getToken.mock.lastCall).toEqual([true]);
+    expect(create.mock.calls).toEqual([[uri]]);
+  });
+
+  test("and is still being sent is saved without asking the server", async () => {
+    const { uri } = photo("mine");
+    await save({ file: uri });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(create.mock.calls).toEqual([[uri]]);
+  });
+});
+
 describe("signing out", () => {
   test("while it's downloading stops it without a word", async () => {
     phone.download.mockImplementation(async (url, to) => {
@@ -321,7 +377,7 @@ describe("signing out", () => {
   });
 
   test("while the question is open makes agreeing do nothing", async () => {
-    hook.askSave(() => ({ path }));
+    hook.askSave("m1/2", () => ({ path }));
     session.abort();
     await press("Save");
     expect(ask).not.toHaveBeenCalled();

@@ -1,8 +1,9 @@
+import { Alert } from "@/alert";
 import { Directory, File, FileMode, Paths } from "expo-file-system";
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
 import * as SecureStore from "expo-secure-store";
-import { Alert, Linking, Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 import { maxPhotos } from "../../convex/model/photos";
 import {
   currentChoice,

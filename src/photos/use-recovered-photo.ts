@@ -1,6 +1,7 @@
+import { Alert } from "@/alert";
 import { router } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, AppState } from "react-native";
+import { AppState } from "react-native";
 import { currentChoice, isRecoveryPutOff, type Choice } from "./picker-lock";
 import { recoverPhoto, takeRecovered, type Photo } from "./picker";
 import type { Interrupted } from "./picker-purpose";

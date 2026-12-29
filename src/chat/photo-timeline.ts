@@ -1,3 +1,4 @@
+import { keyIn } from "@/photos/active-saves";
 import type { FunctionReturnType } from "convex/server";
 import type { api } from "../../convex/_generated/api";
 import type { Outgoing } from "./outbox-queue";
@@ -19,10 +20,14 @@ export type TimelinePhoto = {
   failed?: boolean;
 };
 
+/** Stays the same while the message is being sent and after. */
+export const messageKey = (message: { messageId?: string; clientId?: string }) =>
+  message.clientId || message.messageId || "";
+
 export const photoKey = (
   message: { messageId?: string; clientId?: string },
   position: number,
-) => `${message.clientId || message.messageId}/${position}`;
+) => keyIn(messageKey(message), position);
 
 /** Where a photo belongs in the chat, also once it has been deleted. */
 export type Place = Pick<TimelinePhoto, "createdAt" | "position">;

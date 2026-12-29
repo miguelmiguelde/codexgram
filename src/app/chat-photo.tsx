@@ -8,7 +8,8 @@ import {
 } from "@/chat/photo-timeline";
 import { useDeleteMessage } from "@/chat/use-delete-message";
 import { PhotoViewer, type ViewerPhoto } from "@/feed/PhotoViewer";
-import { useSavePhoto, type PhotoPlaces } from "@/photos/save-photo";
+import type { PhotoPlaces } from "@/photos/gallery";
+import { useSavePhoto } from "@/photos/save-photo";
 import { routeId } from "@/route-id";
 import { useLoadUntil } from "@/use-load-until";
 import { usePaginatedQuery } from "convex/react";
@@ -163,13 +164,17 @@ export default function ChatPhotoViewer() {
       next={after && next ? show(next) : undefined}
       onStep={setCurrent}
       onSave={
-        file || path ? () => askSave(() => latest.current(current)) : undefined
+        file || path
+          ? () => askSave(current, () => latest.current(current))
+          : undefined
       }
-      isSaving={isSaving}
+      isSaving={isSaving(current)}
       onDelete={
         delivered &&
         (() =>
-          askDelete(delivered, item.position, () => setDeleted(current)))
+          askDelete(delivered, item.position, {
+            onDeleted: () => setDeleted(current),
+          }))
       }
     />
   );

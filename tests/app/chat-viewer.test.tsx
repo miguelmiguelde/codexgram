@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import ChatPhotoViewer from "@/app/chat-photo";
 import { OutboxQueue } from "@/chat/outbox-queue";
 import type { Photo } from "@/photos/picker";
-import type { PhotoPlaces } from "@/photos/save-photo";
+import type { PhotoPlaces } from "@/photos/gallery";
 import type { Id } from "../../convex/_generated/dataModel";
 
 const bob = "b0b0b0b0b0b0b0b0b0" as Id<"profiles">;
@@ -141,8 +141,8 @@ let agree: () => PhotoPlaces | null;
 const saving = { isSaving: false };
 vi.mock("@/photos/save-photo", () => ({
   useSavePhoto: () => ({
-    askSave: (find: typeof agree) => void (agree = find),
-    isSaving: saving.isSaving,
+    askSave: (_: string, find: typeof agree) => void (agree = find),
+    isSaving: () => saving.isSaving,
   }),
 }));
 vi.mock("expo-router", () => ({
@@ -230,6 +230,8 @@ vi.mock("react-native", () => {
     Text: Box,
     View: Box,
     Alert: { alert: (...args: unknown[]) => alert(...args) },
+    AppState: { currentState: "active" },
+    Platform: { OS: "ios" },
     StyleSheet: { create: (styles: object) => styles },
     useWindowDimensions: () => ({ width: 400, height: 800 }),
   };

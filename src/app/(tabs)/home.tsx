@@ -1,3 +1,4 @@
+import { Alert } from "@/alert";
 import { showError } from "@/show-error";
 import { Suggestions } from "@/explore/Suggestions";
 import { useFeedSession } from "@/feed/FeedSession";
@@ -9,7 +10,6 @@ import { Image } from "expo-image";
 import { useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   Pressable,
   StyleSheet,
