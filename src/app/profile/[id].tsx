@@ -1,5 +1,6 @@
 import { EditProfileButton } from "@/account/EditProfileButton";
 import { ProfileView, useProfileScale } from "@/account/ProfileView";
+import { SettingsButton } from "@/account/SettingsButton";
 import { openChat } from "@/chat/open-chat";
 import { FollowButton } from "@/feed/Follows";
 import { routeId } from "@/route-id";
@@ -70,11 +71,13 @@ export default function ProfileScreen() {
     <View style={styles.page}>
       <StatusBar style="dark" />
       <ProfileView
+        key={profile.id}
         person={profile}
         profile={profile}
         tiles={tiles}
         leading={back}
         clearStatusBar
+        actions={profile.own && <SettingsButton />}
         button={
           profile.own ? (
             <EditProfileButton />

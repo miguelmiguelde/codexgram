@@ -26,11 +26,11 @@ export function reactNative({
    */
   function Modal({
     children,
-    visible,
+    visible = true,
     onRequestClose,
     onDismiss,
   }: Props & {
-    visible: boolean;
+    visible?: boolean;
     onRequestClose: () => void;
     onDismiss?: () => void;
   }) {
@@ -58,7 +58,28 @@ export function reactNative({
     ActivityIndicator: Box,
     Modal,
     KeyboardAvoidingView: Box,
-    ScrollView: Box,
+    /** Any "scroll" event is one to the end. */
+    ScrollView: ({
+      children,
+      testID,
+      onScroll,
+    }: Props & { onScroll?: (event: object) => void }) => (
+      <div
+        data-testid={testID}
+        data-kind="scroll"
+        onScroll={() =>
+          onScroll?.({
+            nativeEvent: {
+              contentSize: { height: 900 },
+              contentOffset: { y: 100 },
+              layoutMeasurement: { height: 800 },
+            },
+          })
+        }
+      >
+        {children}
+      </div>
+    ),
     Text: Box,
     View: Box,
     // Only the innermost one handles a tap, as on a phone.
@@ -93,15 +114,23 @@ export function reactNative({
       testID,
       value,
       onChangeText,
+      onBlur,
+      maxLength,
     }: {
       testID: string;
       value: string;
       onChangeText: (text: string) => void;
+      onBlur?: () => void;
+      maxLength?: number;
     }) => (
       <input
         data-testid={testID}
         value={value}
-        onChange={(event) => onChangeText(event.target.value)}
+        // A phone cuts off the rest without a word, also of what's pasted.
+        onChange={(event) =>
+          onChangeText(event.target.value.slice(0, maxLength))
+        }
+        onBlur={onBlur}
       />
     ),
     FlatList: ({

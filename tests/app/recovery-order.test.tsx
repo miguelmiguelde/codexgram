@@ -45,6 +45,7 @@ vi.mock("convex/react", async (original) => ({
   useQuery: () => me,
   usePaginatedQuery: () => page,
   useMutation: () => async () => {},
+  useConvex: () => ({ query: async () => me }),
 }));
 vi.mock("convex-helpers/react", () => ({ usePaginatedQuery: () => page }));
 vi.mock("@/feed/use-photo-upload", () => ({ usePhotoUpload: () => ({}) }));
