@@ -32,7 +32,10 @@ export function FeedSheet({ sheet, onClose, onSubmit }: Props) {
     <Modal transparent animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView
         style={styles.overlay}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        // Not "height": that sizes the sheet from its first layout, which Android
+        // may do without the system bars. With a low keyboard, as above a
+        // hardware one, it then switches between two heights forever.
+        behavior="padding"
       >
         <Pressable
           onPress={onClose}
@@ -40,6 +43,11 @@ export function FeedSheet({ sheet, onClose, onSubmit }: Props) {
           accessibilityLabel="Dismiss"
         />
         <View style={[styles.sheet, { paddingBottom: bottom + 16 }]}>
+          {/* Android measures the keyboard from above its navigation bar, so
+              a low one lifts the sheet by that bar. This is behind it then. */}
+          {Platform.OS === "android" && (
+            <View style={[styles.below, { height: bottom, bottom: -bottom }]} />
+          )}
           <View style={styles.row}>
             <Text style={styles.title}>
               {creating ? "New post" : "Activity"}
@@ -97,6 +105,12 @@ const styles = StyleSheet.create({
     maxHeight: "75%",
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
+  },
+  below: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    backgroundColor: "white",
   },
   row: { flexDirection: "row", alignItems: "center", gap: 12 },
   title: { fontSize: 22, fontWeight: "700", flex: 1 },
