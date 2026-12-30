@@ -21,6 +21,8 @@ vi.mock("expo-image-picker", async () => ({
 vi.mock("expo-image", () => ({
   Image: { loadAsync: (uri: string) => loading(uri) },
 }));
+// Dialogs waiting for their turn have their own tests. See alert.test.ts.
+vi.mock("@/alert", () => ({ Alert: { alert: () => {} }, forgetAlerts() {} }));
 vi.mock("react-native", () => ({
   Alert: { alert: () => {} },
   Linking: {},

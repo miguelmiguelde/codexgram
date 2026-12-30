@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 // @ts-expect-error The app itself has no use for its types.
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { forgetAlerts } from "@/alert";
 import ChatScreen from "@/app/chat/[id]";
 import { OutboxProvider } from "@/chat/Outbox";
 import { photoGap, photoRows } from "@/chat/photo-rows";
@@ -12,6 +13,7 @@ import { ConvexError } from "convex/values";
 
 const chosen = { uri: "file:///a.jpg", width: 3, height: 2 } as Photo;
 
+const phoneOs = vi.hoisted(() => ({ OS: "ios" }));
 /** The server and the phone's upload, which each test can hold up. */
 const upload = vi.fn();
 const verify = vi.fn();
@@ -56,6 +58,23 @@ vi.mock("@/feed/FeedSession", () => ({
 vi.mock("@/session/ConvexSession", () => ({
   useSessionState: () => ({ userId: "u1", photoToken: { peek: () => "t" } }),
 }));
+/** What's being saved belongs to it, so each test has its own. */
+let session = new AbortController();
+/** Adds one to the gallery, and is told where it is. */
+const add = vi.fn();
+vi.mock("@/photos/gallery", async () => {
+  class Gone extends Error {}
+  class NoAnswer extends Error {}
+  return {
+    Gone,
+    NoAnswer,
+    useGallery: () => ({
+      add: (places: object) => add(places),
+      mayAdd: async () => true,
+      signal: session.signal,
+    }),
+  };
+});
 vi.mock("@/photos/picker", () => ({
   pickPhotos: (...args: unknown[]) => pick(...args),
   takePhoto: async () => chosen,
@@ -79,10 +98,12 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => children,
+  useSafeAreaInsets: () => ({ bottom: 0 }),
 }));
 vi.mock("react-native", async () =>
   (await import("./react-native")).reactNative({
     alert: (...args) => alert(...args),
+    platform: phoneOs,
   }),
 );
 
@@ -103,6 +124,17 @@ const press = (option: string) =>
   act(async () => {
     buttons().find(({ text }) => text === option)!.onPress();
   });
+type MenuAction = "save-one" | "save-all" | "delete-one" | "delete-all" | "cancel";
+/** Chooses from the menu of a photo, and waits until it's gone. */
+async function pickFromMenu(action: MenuAction) {
+  await tap(`menu-${action}`);
+  if (find("modal-gone")) await tap("modal-gone");
+}
+/** What the menu of a photo offers, from top to bottom. */
+const menuOptions = () =>
+  [...document.querySelectorAll('[data-testid="modal"] [data-testid^="menu-"]')]
+    .map((option) => option.textContent)
+    .filter(Boolean);
 const delivered = () => deliver.mock.calls.map(([{ text }]) => text);
 
 async function write(text: string) {
@@ -148,6 +180,10 @@ beforeEach(async () => {
   verify.mockReset().mockResolvedValue(null);
   deliver.mockReset().mockResolvedValue("message");
   alert.mockReset();
+  forgetAlerts();
+  session = new AbortController();
+  add.mockReset().mockResolvedValue(undefined);
+  phoneOs.OS = "ios";
   remove.mockReset().mockResolvedValue(null);
   removePhoto.mockReset().mockResolvedValue(null);
   navigate.mockReset();
@@ -352,7 +388,7 @@ describe("sending several photos", () => {
       ["", "-1", "-2", "-3", "-4"].map((end) => !!find(`chat-photo-m2${end}`)),
     ).toEqual([true, true, true, true, false]);
     await hold("chat-photo-m2-3");
-    await press("All 4 photos");
+    await pickFromMenu("delete-all");
     await press("Delete for me");
     expect(remove.mock.calls).toEqual([[{ id: "m2", scope: "me" }]]);
     expect(removePhoto).not.toHaveBeenCalled();
@@ -527,8 +563,7 @@ describe("deleting a message from the chat", () => {
     // Photo 1 has been deleted before.
     await receive([{ ...mine, photos: grid(0, 2, 3) }]);
     await hold("chat-photo-m1-2");
-    expect(options()).toEqual(["Cancel", "All 3 photos", "This photo"]);
-    await press("This photo");
+    await pickFromMenu("delete-one");
     expect(alert.mock.lastCall![0]).toBe("Delete this photo?");
     expect(options()).toEqual(["Cancel", "Delete for me", "Delete for everyone"]);
     await press("Delete for me");
@@ -542,7 +577,7 @@ describe("deleting a message from the chat", () => {
     expect(remove).not.toHaveBeenCalled();
 
     await hold("chat-photo-m1-2");
-    await press("All 3 photos");
+    await pickFromMenu("delete-all");
     // The caption goes with them.
     expect(alert.mock.lastCall!.slice(0, 2)).toEqual([
       "Delete all 3 photos?",
@@ -582,7 +617,7 @@ describe("deleting a message from the chat", () => {
   test("one of someone else's photos can only be deleted for me", async () => {
     await receive([{ ...theirs, photos: grid(0, 1) }]);
     await hold("chat-photo-m2-1");
-    await press("This photo");
+    await pickFromMenu("delete-one");
     expect(options()).toEqual(["Cancel", "Delete for me"]);
     removePhoto.mockRejectedValueOnce(new ConvexError("Nope."));
     await press("Delete for me");
@@ -639,4 +674,237 @@ describe("deleting a message from the chat", () => {
     await receive([], "CanLoadMore");
     expect(history.loadMore).toHaveBeenCalled();
   });
+});
+
+describe("saving all photos of a message", () => {
+  const theirs = {
+    id: "m2",
+    outgoing: false,
+    text: "",
+    createdAt: 2,
+    // Photo 1 was deleted before.
+    photos: grid(0, 2, 3),
+  };
+  const options = () => buttons().map(({ text }) => text);
+  const path = (position: number) => `/chat-photos/m2/full/${position}`;
+
+  test("saves the ones I can see, and shows how far it is", async () => {
+    let next = () => {};
+    add.mockImplementation(() => new Promise<void>((done) => (next = done)));
+    await receive([theirs]);
+    const before = shown();
+    await hold("chat-photo-m2-2");
+    await pickFromMenu("save-all");
+    for (const n of [1, 2, 3]) {
+      expect(shown()).toContain(`Saving photo ${n} of 3…`);
+      await act(async () => next());
+    }
+    expect(add.mock.calls).toEqual(
+      [0, 2, 3].map((position) => [{ file: undefined, path: path(position) }]),
+    );
+    expect(alert.mock.lastCall![0]).toBe("3 photos saved");
+    // As it was.
+    expect(shown()).toBe(before);
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  test("goes on, and is still shown, after leaving the chat and coming back", async () => {
+    let next = () => {};
+    add.mockImplementation(() => new Promise<void>((done) => (next = done)));
+    await receive([theirs]);
+    await hold("chat-photo-m2");
+    await pickFromMenu("save-all");
+    await act(async () => root.render(null));
+    await act(async () => next());
+    await render();
+    expect(shown()).toContain("Saving photo 2 of 3…");
+    await hold("chat-photo-m2");
+    await pickFromMenu("save-all");
+    expect(alert.mock.lastCall![0]).toBe("Still saving these photos");
+    await act(async () => next());
+    await act(async () => next());
+    expect(add).toHaveBeenCalledTimes(3);
+  });
+
+  test("uses my own files, but not of one that's deleted meanwhile", async () => {
+    pick.mockResolvedValue([1, 2, 3].map((n) => ({ ...chosen, uri: `file:///${n}.jpg` })));
+    await tap("chat-gallery");
+    await tap("chat-send");
+    const sent = {
+      ...theirs,
+      outgoing: true,
+      clientId: "client2",
+      photos: grid(0, 1, 2),
+    };
+    await receive([sent]);
+    let next = () => {};
+    add.mockReturnValueOnce(new Promise<void>((done) => (next = done)));
+    await hold("chat-photo-m2");
+    await pickFromMenu("save-all");
+    await receive([{ ...sent, photos: grid(0, 1) }]);
+    await act(async () => next());
+    expect(add.mock.calls.map(([places]) => places)).toEqual([
+      { file: "file:///1.jpg", path: path(0) },
+      { file: "file:///2.jpg", path: path(1) },
+      { file: undefined, path: path(2) },
+    ]);
+  });
+
+  test("isn't offered for one photo, or by the caption", async () => {
+    await receive([{ ...theirs, batch: true, text: "hi", photos: grid(2) }]);
+    await hold("chat-photo-m2-2");
+    expect(options()).toEqual(["Cancel", "Whole message", "This photo"]);
+    await hold("bubble-m2");
+    expect(options()).toEqual(["Cancel", "Delete for me"]);
+  });
+});
+
+describe.each(["ios", "android"])("the menu of a photo of several on %s", (os) => {
+  const message = {
+    id: "m1",
+    outgoing: true,
+    text: "trip",
+    createdAt: 1,
+    // Photo 1 was deleted before.
+    photos: grid(0, 2, 3),
+  };
+  const places = (position: number) => ({
+    file: undefined,
+    path: `/chat-photos/m1/full/${position}`,
+  });
+  const nothingHappened = () => {
+    for (const call of [alert, add, remove, removePhoto, navigate])
+      expect(call).not.toHaveBeenCalled();
+  };
+  beforeEach(async () => {
+    phoneOs.OS = os;
+    await receive([message]);
+    await hold("chat-photo-m1-2");
+  });
+
+  test("offers all five, and does nothing by itself", () => {
+    expect(menuOptions()).toEqual([
+      "Save this photo",
+      "Save all 3 photos",
+      "Delete this photo",
+      "Delete all 3 photos",
+      "Cancel",
+    ]);
+    expect(find("modal")!.textContent).toContain("3 photos");
+    nothingHappened();
+  });
+
+  test.each([
+    ["chat-photo-m1", 0],
+    ["chat-photo-m1-2", 2],
+    ["chat-photo-m1-3", 3],
+  ])("saves only the photo that was held: %s", async (photo, position) => {
+    await pickFromMenu("cancel");
+    let finish = () => {};
+    add.mockImplementation(() => new Promise<void>((done) => (finish = done)));
+    await hold(photo);
+    await pickFromMenu("save-one");
+    expect(shown()).toContain("Saving photo…");
+    await act(async () => finish());
+    expect(add.mock.calls).toEqual([[places(position)]]);
+    expect(alert.mock.calls.map(([title]) => title)).toEqual(["Photo saved"]);
+    expect(shown()).not.toContain("Saving");
+    expect(remove).not.toHaveBeenCalled();
+    expect(removePhoto).not.toHaveBeenCalled();
+  });
+
+  test("doesn't save the same one twice at once, but others", async () => {
+    const finish: (() => void)[] = [];
+    add.mockImplementation(() => new Promise<void>((done) => finish.push(done)));
+    await pickFromMenu("save-one");
+    await hold("chat-photo-m1-2");
+    await pickFromMenu("save-one");
+    expect(alert.mock.lastCall![0]).toBe("Still saving this photo");
+    await hold("chat-photo-m1-3");
+    await pickFromMenu("save-one");
+    expect(add.mock.calls).toEqual([[places(2)], [places(3)]]);
+    await act(async () => finish.forEach((done) => done()));
+    expect(shown()).not.toContain("Saving");
+  });
+
+  test("says when the photo can't be saved", async () => {
+    const { Gone } = await import("@/photos/gallery");
+    add.mockRejectedValueOnce(new Gone());
+    await pickFromMenu("save-one");
+    expect(alert.mock.lastCall!.slice(0, 2)).toEqual([
+      "Photo not saved",
+      "This photo is no longer available.",
+    ]);
+    expect(shown()).not.toContain("Saving");
+  });
+
+  test("saves all of them", async () => {
+    await pickFromMenu("save-all");
+    expect(add.mock.calls).toEqual([[places(0)], [places(2)], [places(3)]]);
+    expect(alert.mock.calls.map(([title]) => title)).toEqual(["3 photos saved"]);
+  });
+
+  test("deletes only the photo that was held, after asking", async () => {
+    await pickFromMenu("delete-one");
+    expect(alert.mock.lastCall![0]).toBe("Delete this photo?");
+    expect(removePhoto).not.toHaveBeenCalled();
+    await press("Delete for me");
+    expect(removePhoto.mock.calls).toEqual([
+      [{ id: "m1", position: 2, scope: "me" }],
+    ]);
+    expect(remove).not.toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  test("deletes all of them, after asking", async () => {
+    await pickFromMenu("delete-all");
+    expect(alert.mock.lastCall![0]).toBe("Delete all 3 photos?");
+    expect(remove).not.toHaveBeenCalled();
+    await press("Delete for me");
+    expect(remove.mock.calls).toEqual([[{ id: "m1", scope: "me" }]]);
+    expect(removePhoto).not.toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["Cancel", "menu-cancel"],
+    ["a tap outside", "menu-outside"],
+    ["Back", "modal-back"],
+  ])("%s closes it and does nothing, and it opens again", async (_, way) => {
+    await tap(way);
+    if (os === "ios") await tap("modal-gone");
+    expect(find("modal")).toBe(null);
+    nothingHappened();
+    await hold("chat-photo-m1-3");
+    expect(find("modal")).not.toBe(null);
+    await pickFromMenu("save-one");
+    expect(add.mock.calls).toEqual([[places(3)]]);
+  });
+
+  test("only the first of two quick taps counts", async () => {
+    await act(async () => {
+      const [cancel, all] = [find("menu-cancel")!, find("menu-delete-all")!];
+      cancel.click();
+      all.click();
+    });
+    if (os === "ios") await tap("modal-gone");
+    nothingHappened();
+  });
+
+  test("a second finger doesn't change which photo it's about", async () => {
+    await hold("chat-photo-m1-3");
+    await pickFromMenu("save-one");
+    expect(add.mock.calls).toEqual([[places(2)]]);
+  });
+});
+
+test("iOS waits for the menu to be gone, or its next dialog would be lost", async () => {
+  await receive([
+    { id: "m1", outgoing: false, text: "", createdAt: 1, photos: grid(0, 1) },
+  ]);
+  await hold("chat-photo-m1-1");
+  await tap("menu-delete-one");
+  expect(alert).not.toHaveBeenCalled();
+  await tap("modal-gone");
+  expect(alert.mock.calls.map(([title]) => title)).toEqual(["Delete this photo?"]);
 });

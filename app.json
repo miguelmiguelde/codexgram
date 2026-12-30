@@ -13,6 +13,9 @@
     },
     "android": {
       "package": "com.anonymous.codexgram",
+      "blockedPermissions": [
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -42,6 +45,14 @@
           "photosPermission": "Codexgram uses your photos when you choose one to share.",
           "cameraPermission": "Codexgram uses your camera when you take a photo to share.",
           "microphonePermission": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Codexgram uses your photos when you choose one to share.",
+          "savePhotosPermission": "Codexgram adds a chat photo to your gallery when you save it.",
+          "granularPermissions": []
         }
       ]
     ],

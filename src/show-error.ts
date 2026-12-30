@@ -1,4 +1,4 @@
-import { Alert } from "react-native";
+import { Alert } from "./alert";
 import { errorMessage, isSessionEnded } from "./errors";
 
 export function showError(title: string, error: unknown) {

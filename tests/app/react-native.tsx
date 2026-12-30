@@ -1,9 +1,10 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 /** Stands in for React Native, for `vi.mock`. Shows its views as elements. */
 export function reactNative({
   alert,
   os = "ios",
+  platform = { OS: os },
   appState = {
     currentState: "active",
     addEventListener: () => ({ remove: () => {} }),
@@ -11,14 +12,51 @@ export function reactNative({
 }: {
   alert: (...args: unknown[]) => void;
   os?: string;
+  /** Instead of `os`, for one that changes. */
+  platform?: { OS: string };
   appState?: object;
 }) {
   type Props = { children?: ReactNode; testID?: string };
   const Box = ({ children, testID }: Props) => (
     <div data-testid={testID}>{children}</div>
   );
+  /**
+   * "modal-back" is Android's Back button. On iOS a closed one is there until
+   * "modal-gone" is tapped, which is when it has slid away.
+   */
+  function Modal({
+    children,
+    visible,
+    onRequestClose,
+    onDismiss,
+  }: Props & {
+    visible: boolean;
+    onRequestClose: () => void;
+    onDismiss?: () => void;
+  }) {
+    const [isUp, setUp] = useState(visible);
+    if (visible && !isUp) setUp(true);
+    if (visible)
+      return (
+        <div data-testid="modal">
+          <div data-testid="modal-back" onClick={onRequestClose} />
+          {children}
+        </div>
+      );
+    if (!isUp || platform.OS !== "ios") return null;
+    const gone = () => {
+      setUp(false);
+      onDismiss?.();
+    };
+    return (
+      <div data-testid="modal-gone" onClick={gone}>
+        {children}
+      </div>
+    );
+  }
   return {
     ActivityIndicator: Box,
+    Modal,
     KeyboardAvoidingView: Box,
     ScrollView: Box,
     Text: Box,
@@ -84,7 +122,7 @@ export function reactNative({
     Alert: { alert },
     AppState: appState,
     Keyboard: { dismiss: () => {} },
-    Platform: { OS: os },
+    Platform: platform,
     StyleSheet: { create: (styles: object) => styles },
     useWindowDimensions: () => ({ width: 400, height: 800 }),
   };

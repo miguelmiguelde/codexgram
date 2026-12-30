@@ -10,6 +10,8 @@ vi.mock("expo-image", () => ({
   Image: { loadAsync: async () => ({ width: 4, height: 3 }) },
 }));
 const alert = vi.fn();
+// Dialogs waiting for their turn have their own tests. See alert.test.ts.
+vi.mock("@/alert", () => ({ Alert: { alert: (...args: unknown[]) => alert(...args) }, forgetAlerts() {} }));
 vi.mock("react-native", () => ({
   Alert: { alert: (...args: unknown[]) => alert(...args) },
   Linking: {},

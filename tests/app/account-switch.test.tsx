@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { PickerPurpose } from "@/photos/picker";
 import { phone, photo, resetPhone } from "./phone";
@@ -24,9 +24,10 @@ vi.mock("@/session/client", () => ({
   },
 }));
 vi.mock("@/config", () => ({ config: { convexUrl: "https://test" } }));
+const alert = vi.fn();
 vi.mock("react-native", async () =>
   (await import("./react-native")).reactNative({
-    alert: () => {},
+    alert: (...args) => alert(...args),
     os: "android",
   }),
 );
@@ -56,7 +57,7 @@ function delay() {
 
 let close: () => Promise<void> = async () => {};
 /** Opens the app for whoever is logged in. Only store and files are left. */
-async function launch() {
+async function launch(children: ReactNode = null) {
   vi.resetModules();
   const { act } = await import("react");
   // @ts-expect-error The app itself has no use for its types.
@@ -65,7 +66,7 @@ async function launch() {
   const picker = await import("@/photos/picker");
   const root = createRoot(document.createElement("div"));
   const render = () =>
-    act(async () => root.render(<ConvexSession>{null}</ConvexSession>));
+    act(async () => root.render(<ConvexSession>{children}</ConvexSession>));
   await render();
   close = () => act(async () => root.unmount());
   return {
@@ -90,6 +91,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   resetPhone();
+  alert.mockReset();
   login.userId = "u1";
   clearDiskCache.mockReset().mockResolvedValue(true);
 });
@@ -97,6 +99,39 @@ afterEach(async () => {
   await close();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+test("a dialog does nothing once its session ends, unlike the next one's own", async () => {
+  type Dialogs = typeof import("@/alert");
+  let dialogs!: Dialogs;
+  const answered: string[] = [];
+  /** Every session tells its member something right away. */
+  function Greeting() {
+    useEffect(() => {
+      const who = login.userId!;
+      const onPress = () => {
+        answered.push(who);
+        dialogs.Alert.alert(`Are you sure, ${who}?`);
+      };
+      dialogs.Alert.alert(`Hello ${who}`, "", [{ text: "OK", onPress }]);
+    }, []);
+    return null;
+  }
+  const titles = () => alert.mock.calls.map(([title]) => title);
+  const buttonOf = (call: number) => alert.mock.calls[call][2][0];
+
+  const starting = launch(<Greeting />);
+  // The same one the session uses. Launching loads it again.
+  dialogs = await import("@/alert");
+  const app = await starting;
+  await app.switchTo("u2");
+  expect(titles()).toEqual(["Hello u1", "Hello u2"]);
+  buttonOf(0).onPress();
+  expect(answered).toEqual([]);
+  expect(titles()).toEqual(["Hello u1", "Hello u2"]);
+  buttonOf(1).onPress();
+  expect(answered).toEqual(["u2"]);
+  expect(titles().at(-1)).toBe("Are you sure, u2?");
 });
 
 describe.each(["gallery", "camera"] as const)(

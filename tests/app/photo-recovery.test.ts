@@ -77,6 +77,8 @@ vi.mock("expo-image-picker", () => ({
   requestCameraPermissionsAsync: async () => ({ granted: true }),
   getPendingResultAsync: async () => pending,
 }));
+// Dialogs waiting for their turn have their own tests. See alert.test.ts.
+vi.mock("@/alert", () => ({ Alert: { alert: () => {} }, forgetAlerts() {} }));
 vi.mock("react-native", () => ({
   Alert: { alert: vi.fn() },
   Linking: {},

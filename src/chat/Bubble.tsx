@@ -18,6 +18,8 @@ export type BubbleMessage = {
   /** Offered until the photos are ready and their message is being delivered. */
   onCancelUpload?: () => void;
   onOpenPhoto?: (position: number) => void;
+  /** How many of the photos were saved to the gallery, while that's going on. */
+  saving?: { done: number; total: number };
   /** Offers to delete a delivered message, or the photo that was held. */
   onLongPress?: (position?: number) => void;
 };
@@ -32,7 +34,7 @@ type Props = {
 
 export function Bubble({ message, sender, scale: s, day }: Props) {
   const { outgoing, text, photos, createdAt, sending, onFailed } = message;
-  const { onCancelUpload, onLongPress } = message;
+  const { onCancelUpload, onLongPress, saving } = message;
   const several = photos.length > 1;
   const uploading = photos.some(
     ({ progress }) => progress !== undefined && progress < 1,
@@ -45,7 +47,11 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
           ? "Uploading photos…"
           : "Uploading photo…"
         : "Sending…"
-      : clock(createdAt);
+      : saving
+        ? saving.total === 1
+          ? "Saving photo…"
+          : `Saving photo ${Math.min(saving.done + 1, saving.total)} of ${saving.total}…`
+        : clock(createdAt);
   const describe = (what?: string) =>
     `${outgoing ? "You" : sender.username}: ${[what, text].filter(Boolean).join(", ")}, ${status}`;
   // One view, because an inverted list reverses the children of a row.
@@ -103,7 +109,9 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
                         ? `Photo ${start + i + 1} of ${photos.length}`
                         : "Photo",
                     )}
-                    accessibilityHint={onLongPress && deleteHint}
+                    accessibilityHint={
+                      onLongPress && (several ? menuHint : deleteHint)
+                    }
                     onPress={() =>
                       onFailed ? onFailed() : message.onOpenPhoto?.(photo.position)
                     }
@@ -167,6 +175,7 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
 }
 
 const deleteHint = "Touch and hold to delete";
+const menuHint = "Touch and hold to save or delete";
 
 const styles = StyleSheet.create({
   day: { textAlign: "center", color: "#585b70", fontWeight: "500" },

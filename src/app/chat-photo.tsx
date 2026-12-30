@@ -8,11 +8,13 @@ import {
 } from "@/chat/photo-timeline";
 import { useDeleteMessage } from "@/chat/use-delete-message";
 import { PhotoViewer, type ViewerPhoto } from "@/feed/PhotoViewer";
+import type { PhotoPlaces } from "@/photos/gallery";
+import { useSavePhoto } from "@/photos/save-photo";
 import { routeId } from "@/route-id";
 import { useLoadUntil } from "@/use-load-until";
 import { usePaginatedQuery } from "convex/react";
 import { router, useLocalSearchParams } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 
 // How many photos to have ready on each side, and messages to load at a time.
@@ -108,23 +110,37 @@ export default function ChatPhotoViewer() {
     else router.replace("/messages");
   }, [close]);
 
+  /** Empty while it's only known to be on its way. */
+  const placesOf = (photo: TimelinePhoto): PhotoPlaces => ({
+    file: sentPhotos[photo.clientId ?? ""]?.[photo.position],
+    path:
+      photo.message &&
+      `/chat-photos/${photo.message.id}/full/${photo.position}`,
+  });
+  const { askSave, isSaving } = useSavePhoto();
+  // The chat can change while the dialog is open.
+  const findPlaces = (key: string) => {
+    const photo = photos.find((one) => one.key === key);
+    return photo ? placesOf(photo) : null;
+  };
+  const latest = useRef(findPlaces);
+  useLayoutEffect(() => void (latest.current = findPlaces));
+  const { file, path } = item ? placesOf(item) : {};
+
   const show = (photo: TimelinePhoto): ViewerPhoto => {
-    const { key, clientId = "", position, ratio, label, message } = photo;
-    const local: string | undefined = sentPhotos[clientId]?.[position];
+    const { key, clientId = "", ratio, label } = photo;
+    const { file, path } = placesOf(photo);
     return {
       key,
       ratio,
       label,
       cachePolicy: "memory",
       source:
-        local ??
-        (message
-          ? `/chat-photos/${message.id}/full/${position}`
-          : // Without its file, it can be shown as soon as it arrives.
-            photo.failed
-            ? null
-            : undefined),
-      onError: local ? () => forgetPhoto(clientId) : undefined,
+        file ??
+        path ??
+        // Without its file, it can be shown as soon as it arrives.
+        (photo.failed ? null : undefined),
+      onError: file ? () => forgetPhoto(clientId) : undefined,
     };
   };
   const loading = !!chat && !found && older.status === "LoadingFirstPage";
@@ -147,10 +163,18 @@ export default function ChatPhotoViewer() {
       previous={before && previous ? show(previous) : undefined}
       next={after && next ? show(next) : undefined}
       onStep={setCurrent}
+      onSave={
+        file || path
+          ? () => askSave(current, () => latest.current(current))
+          : undefined
+      }
+      isSaving={isSaving(current)}
       onDelete={
         delivered &&
         (() =>
-          askDelete(delivered, item.position, () => setDeleted(current)))
+          askDelete(delivered, item.position, {
+            onDeleted: () => setDeleted(current),
+          }))
       }
     />
   );

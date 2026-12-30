@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import ChatPhotoViewer from "@/app/chat-photo";
 import { OutboxQueue } from "@/chat/outbox-queue";
 import type { Photo } from "@/photos/picker";
+import type { PhotoPlaces } from "@/photos/gallery";
 import type { Id } from "../../convex/_generated/dataModel";
 
 const bob = "b0b0b0b0b0b0b0b0b0" as Id<"profiles">;
@@ -135,6 +136,15 @@ vi.mock("@/session/ConvexSession", () => {
   return { useSessionState: () => session };
 });
 vi.mock("@/config", () => ({ config: { convexSiteUrl: "https://site" } }));
+/** What was to be saved, once the member agreed. */
+let agree: () => PhotoPlaces | null;
+const saving = { isSaving: false };
+vi.mock("@/photos/save-photo", () => ({
+  useSavePhoto: () => ({
+    askSave: (_: string, find: typeof agree) => void (agree = find),
+    isSaving: () => saving.isSaving,
+  }),
+}));
 vi.mock("expo-router", () => ({
   useLocalSearchParams: () => params,
   router: { canGoBack: () => true, back: () => back() },
@@ -203,9 +213,14 @@ vi.mock("react-native-gesture-handler", () => ({
   },
 }));
 vi.mock("react-native", () => {
-  type Props = { children?: ReactNode; testID?: string; onPress?: () => void };
-  const Box = ({ children, testID, onPress }: Props) => (
-    <div data-testid={testID} onClick={onPress}>
+  type Props = {
+    children?: ReactNode;
+    testID?: string;
+    onPress?: () => void;
+    disabled?: boolean;
+  };
+  const Box = ({ children, testID, onPress, disabled }: Props) => (
+    <div data-testid={testID} onClick={disabled ? undefined : onPress}>
       {children}
     </div>
   );
@@ -215,6 +230,8 @@ vi.mock("react-native", () => {
     Text: Box,
     View: Box,
     Alert: { alert: (...args: unknown[]) => alert(...args) },
+    AppState: { currentState: "active" },
+    Platform: { OS: "ios" },
     StyleSheet: { create: (styles: object) => styles },
     useWindowDimensions: () => ({ width: 400, height: 800 }),
   };
@@ -285,6 +302,8 @@ beforeEach(() => {
   alert.mockReset();
   back.mockReset();
   queue = outbox(async () => id(1) as Id<"messages">);
+  agree = () => null;
+  saving.isSaving = false;
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -680,5 +699,69 @@ describe("a photo opened full screen while it's being sent", () => {
     await loseFile();
     await finish("fail");
     expect(open()).toBe("This photo is unavailable.");
+  });
+});
+
+describe("saving the open photo", () => {
+  const saved = async () => {
+    await tap("save-photo");
+    return agree();
+  };
+
+  test("is for the one in view, wherever the member went", async () => {
+    rows = [message(1), message(2, 3)];
+    await show({ message: id(2), position: "1" });
+    expect(await saved()).toEqual({ path: `/chat-photos/${at(2, 1)}` });
+    await tap("next-photo");
+    expect(await saved()).toEqual({ path: `/chat-photos/${at(2, 2)}` });
+    await drag(150);
+    await drag(150);
+    await drag(150);
+    expect(await saved()).toEqual({ path: `/chat-photos/${at(1)}` });
+    // Neither the view nor the other buttons change.
+    expect(open()).toBe(at(1));
+    expect(find("delete-photo")).not.toBe(null);
+    expect(find("close-media")).not.toBe(null);
+  });
+
+  test("keeps to the photo it was asked for if the member moves on", async () => {
+    rows = [message(1), message(2)];
+    await show({ message: id(1) });
+    await tap("save-photo");
+    await tap("next-photo");
+    expect(agree()).toEqual({ path: `/chat-photos/${at(1)}` });
+  });
+
+  test("isn't possible once it's deleted, even while the question is open", async () => {
+    rows = [message(1), message(2)];
+    await show({ message: id(1) });
+    await tap("save-photo");
+    await change([message(2)]);
+    expect(agree()).toBe(null);
+    expect(open()).toBe("This photo is unavailable.");
+    expect(find("save-photo")).toBe(null);
+  });
+
+  test("uses this phone's file, and the address once it's delivered", async () => {
+    queue = outbox(() => Promise.reject(new Error("offline")));
+    await queue.send(bob, "", [photo("file:///a.jpg")]);
+    await show({ client: "c1" });
+    expect(await saved()).toEqual({ file: "file:///a.jpg" });
+    await change([message(1, 1, { outgoing: true, clientId: "c1" })]);
+    // Agreed to only now.
+    expect(agree()).toEqual({
+      file: "file:///a.jpg",
+      path: `/chat-photos/${at(1)}`,
+    });
+  });
+
+  test("can't be started again while it's under way", async () => {
+    rows = [message(1)];
+    saving.isSaving = true;
+    await show({ message: id(1) });
+    const before = agree;
+    await tap("save-photo");
+    expect(agree).toBe(before);
+    expect(find("save-photo")!.querySelector('[data-testid="loading"]')).not.toBe(null);
   });
 });

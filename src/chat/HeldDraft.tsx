@@ -1,5 +1,6 @@
+import { Alert } from "@/alert";
 import { SymbolView } from "expo-symbols";
-import { Alert, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import type { Unsent } from "@/photos/picker-purpose";
 
 type Props = {

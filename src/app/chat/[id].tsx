@@ -1,8 +1,11 @@
+import { Alert } from "@/alert";
 import { Bubble, type BubbleMessage } from "@/chat/Bubble";
 import { HeldDraft } from "@/chat/HeldDraft";
 import { useOutbox } from "@/chat/Outbox";
 import type { Outgoing } from "@/chat/outbox-queue";
 import { dayAbove, mergeMessages, newestSeen } from "@/chat/timeline";
+import { ActionMenu, type Menu } from "@/chat/ActionMenu";
+import { messageKey } from "@/chat/photo-timeline";
 import { useDeleteMessage } from "@/chat/use-delete-message";
 import { useFeedSession } from "@/feed/FeedSession";
 import { openProfile } from "@/feed/open-profile";
@@ -16,6 +19,9 @@ import {
   type PickerPurpose,
 } from "@/photos/picker";
 import { addPhotos, isEmpty, type Unsent } from "@/photos/picker-purpose";
+import { keyIn } from "@/photos/active-saves";
+import { useSavePhoto } from "@/photos/save-photo";
+import { useSavePhotos } from "@/photos/save-photos";
 import type { Recovered } from "@/photos/use-recovered-photo";
 import { routeId } from "@/route-id";
 import { useSessionState } from "@/session/ConvexSession";
@@ -36,7 +42,6 @@ import {
 } from "react";
 import {
   ActivityIndicator,
-  Alert,
   AppState,
   FlatList,
   Keyboard,
@@ -88,6 +93,18 @@ function Chat({ id }: { id: string | null }) {
   const { items, sentPhotos, send, retry, discard, forgetPhoto } = useOutbox();
   useForgetDeleted(history, forgetPhoto);
   const showDelete = useDeleteMessage();
+  const { saveAll, progressOf } = useSavePhotos();
+  const { save } = useSavePhoto();
+  const [menu, setMenu] = useState<Menu>();
+  // Photos can be deleted, or lose their file here, while others are saved.
+  const fileOf = (messageId: string, position: number) => {
+    const row = history.results.find((row) => row.id === messageId);
+    return row?.clientId && row.photos.some((one) => one.position === position)
+      ? sentPhotos[row.clientId]?.[position]
+      : undefined;
+  };
+  const latestFileOf = useRef(fileOf);
+  useLayoutEffect(() => void (latestFileOf.current = fileOf));
   const { width } = useWindowDimensions();
   const s = Math.max(0.87, Math.min(width / 426, 1.12));
   const now = useNow();
@@ -228,7 +245,31 @@ function Chat({ id }: { id: string | null }) {
           message: row.id,
           client: row.clientId,
         }),
-      onLongPress: (position?: number) => showDelete(row, position),
+      saving: progressOf(messageKey({ messageId: row.id, clientId: row.clientId })),
+      onLongPress: (position?: number) => {
+        const key = messageKey({ messageId: row.id, clientId: row.clientId });
+        // The server is asked in any case, so this can outlive the screen.
+        const find = (position: number) => ({
+          file: latestFileOf.current(row.id, position),
+          path: `/chat-photos/${row.id}/full/${position}`,
+        });
+        showDelete(row, position, {
+          save: {
+            // A second finger doesn't replace the one that's open.
+            showMenu: (next) => setMenu((now) => now ?? next),
+            saveOne() {
+              if (position === undefined) return;
+              void save(keyIn(key, position), () => find(position));
+            },
+            saveAll: () =>
+              void saveAll(
+                key,
+                row.photos.map((photo) => photo.position),
+                find,
+              ),
+          },
+        });
+      },
     })),
   );
 
@@ -567,6 +608,7 @@ function Chat({ id }: { id: string | null }) {
           </>
         )}
       </KeyboardAvoidingView>
+      <ActionMenu menu={menu} onClose={() => setMenu(undefined)} />
     </SafeAreaView>
   );
 }

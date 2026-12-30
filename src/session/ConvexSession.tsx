@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { ActivityIndicator, View } from "react-native";
+import { forgetAlerts } from "@/alert";
 import { config } from "@/config";
 import { sessionEnded } from "./cleanup";
 import { SessionClient } from "./client";
@@ -102,7 +103,11 @@ function OneSession({
     // A connection has to be made and closed in the same effect.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setClient(created);
-    return () => created.end();
+    return () => {
+      created.end();
+      // Before the next session starts, which may have its own.
+      forgetAlerts();
+    };
   }, []);
 
   // One for the whole session, so a retry replaces the attempt before it.
