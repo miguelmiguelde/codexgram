@@ -1,15 +1,21 @@
 import type { Likeable } from "./Likes";
 import { MemberPhoto } from "@/photos/MemberPhoto";
 import { router } from "expo-router";
+import { photoFrame, photoRatio, type HomeLayout } from "./home-layout";
 import { PhotoGestures } from "./PhotoGestures";
 import type { Post } from "./posts";
 
 type Props = {
-  post: Likeable & Pick<Post, "caption" | "photo" | "ratio">;
-  scale?: number;
+  post: Likeable &
+    Pick<Post, "caption" | "photo" | "ratio"> &
+    // An older backend doesn't send it.
+    Partial<Pick<Post, "measured">>;
+  /** On Home. The Post screen shows it as wide as the page, at any height. */
+  layout?: HomeLayout;
 };
 
-export function PostPhoto({ post, scale }: Props) {
+export function PostPhoto({ post, layout }: Props) {
+  const home = layout && photoFrame(post, layout);
   return (
     <PhotoGestures
       post={post}
@@ -19,14 +25,27 @@ export function PostPhoto({ post, scale }: Props) {
       onOpen={() =>
         router.push({ pathname: "/media", params: { id: post.id } })
       }
-      style={{
-        marginHorizontal: scale ? 6.5 * scale : 0,
-        aspectRatio: post.ratio,
-      }}
+      style={
+        home
+          ? {
+              ...home.frame,
+              marginHorizontal: layout.margin,
+              overflow: "hidden",
+              // Seen while it loads, and beside a photo that's narrower.
+              backgroundColor: "#f3f2ff",
+            }
+          : { aspectRatio: photoRatio(post) }
+      }
     >
       <MemberPhoto
         source={post.photo}
-        style={{ flex: 1, borderRadius: 14 * (scale ?? 1) }}
+        // Whole even if its stored size is missing.
+        contentFit="contain"
+        style={
+          home
+            ? { ...home.photo, height: "100%", alignSelf: "center" }
+            : { flex: 1, borderRadius: 14 }
+        }
       />
     </PhotoGestures>
   );
