@@ -559,6 +559,20 @@ function likeTheApp({ as }: { as: ReturnType<typeof backend>["t"] | object }) {
 }
 
 describe("long lists", () => {
+  test("a post says whether it's the viewer's own, and whether they follow its author", async () => {
+    const { join } = backend();
+    const [ana, ben] = [await join("ana"), await join("ben")];
+    const id = await ben.post();
+    const author = async (viewer: typeof ana) =>
+      (await viewer.as.query(api.posts.get, { id }))!.author;
+    expect(await author(ben)).toMatchObject({ own: true, following: false });
+    expect(await author(ana)).toMatchObject({ own: false, following: false });
+    await ana.follow(ben.id);
+    expect((await author(ana)).following).toBe(true);
+    await ana.follow(ben.id, false);
+    expect((await author(ana)).following).toBe(false);
+  });
+
   test("the feed includes the first of 201 followed accounts", async () => {
     const { t, join, seedProfiles, seedFollows } = backend();
     const [ana, ben] = [await join("ana"), await join("ben")];

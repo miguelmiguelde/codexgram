@@ -9,6 +9,7 @@ import { CommentThread, EarlierButton } from "@/feed/CommentThread";
 import { useFeedSession } from "@/feed/FeedSession";
 import { ProfilePager } from "@/feed/ProfilePager";
 import { routeId } from "@/route-id";
+import { FollowButton } from "@/feed/Follows";
 import { LikeButton } from "@/feed/LikeButton";
 import { Avatar } from "@/feed/ProfileRow";
 import { openProfile } from "@/feed/open-profile";
@@ -128,7 +129,7 @@ function PostPage({
             />
           </Pressable>
           <Text accessibilityRole="header" style={styles.title}>
-            Post Details
+            Post
           </Text>
           <View style={{ width: 30, height: 30, overflow: "hidden" }}>
             <Image
@@ -171,18 +172,25 @@ function PostPage({
               keyboardDismissMode="on-drag"
               contentContainerStyle={styles.content}
             >
-              <Pressable
-                accessibilityRole="button"
-                testID="post-author"
-                style={styles.author}
-                onPress={() => openProfile(post.author)}
-              >
-                <Avatar profile={post.author} size={46} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.name}>{post.author.username}</Text>
-                  <Text style={styles.meta}>{timeAgo(post.createdAt, now)}</Text>
-                </View>
-              </Pressable>
+              <View style={styles.authorRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  testID="post-author"
+                  style={styles.author}
+                  onPress={() => openProfile(post.author)}
+                >
+                  <Avatar profile={post.author} size={46} />
+                  <View style={{ flex: 1 }}>
+                    <Text numberOfLines={1} style={styles.name}>
+                      {post.author.username}
+                    </Text>
+                    <Text style={styles.meta}>
+                      {timeAgo(post.createdAt, now)}
+                    </Text>
+                  </View>
+                </Pressable>
+                {!post.author.own && <FollowButton pill profile={post.author} />}
+              </View>
               <PostPhoto post={post} />
               <PostActions post={post} onComments={() => showComments()} />
               {!!post.caption && (
@@ -340,11 +348,17 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 21, fontWeight: "700", color: "#15141e" },
   content: { paddingHorizontal: 10, paddingBottom: 24 },
-  author: {
+  authorRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 11,
     paddingHorizontal: 7,
+  },
+  author: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 11,
     minHeight: 68,
   },
   name: { fontSize: 18, fontWeight: "700", color: "#15141e" },

@@ -20,6 +20,16 @@ export default defineConfig({
       {
         // Everything that can go wrong without a phone. Most modules under test
         // avoid React Native on purpose. components.test.tsx replaces it.
+        // Metro finds images by their size, like brand@2x.png. Node doesn't, and
+        // no test needs the picture itself.
+        plugins: [
+          {
+            name: "image-paths",
+            enforce: "pre",
+            transform: (code) =>
+              code.replace(/\brequire\(("[^"]+\.png")\)/g, "$1"),
+          },
+        ],
         resolve: { alias: { "@": path.resolve(__dirname, "src") } },
         test: { name: "app", include: ["tests/app/**/*.test.{ts,tsx}"] },
       },

@@ -44,10 +44,12 @@ export function useFollows() {
 type Props = {
   profile: Pick<Profile, "id" | "username" | "following">;
   large?: boolean;
+  /** As wide as its label needs, for a row next to a name. */
+  pill?: boolean;
   style?: ViewStyle;
 };
 
-export function FollowButton({ profile, large, style }: Props) {
+export function FollowButton({ profile, large, pill, style }: Props) {
   const { pending, set } = useFollows();
   const active = pending.get(profile.id) ?? profile.following;
   return (
@@ -56,11 +58,12 @@ export function FollowButton({ profile, large, style }: Props) {
       accessibilityRole="button"
       accessibilityLabel={`${active ? "Unfollow" : "Follow"} ${profile.username}`}
       accessibilityState={{ selected: active }}
-      hitSlop={{ top: 3, bottom: 8 }}
+      hitSlop={pill ? 6 : { top: 3, bottom: 8 }}
       onPress={() => set(profile.id, !active)}
       style={({ pressed }) => [
         styles.button,
         large && styles.large,
+        pill && styles.pill,
         active && styles.active,
         pressed && { opacity: 0.7 },
         style,
@@ -70,6 +73,7 @@ export function FollowButton({ profile, large, style }: Props) {
         style={[
           styles.label,
           large && { fontSize: 16 },
+          pill && { fontSize: 14 },
           active && { color: "#5149ee" },
         ]}
       >
@@ -88,6 +92,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   large: { minHeight: 44, borderRadius: 14, alignSelf: "stretch" },
+  // Wide enough for either label, so the name beside it doesn't move.
+  pill: { minHeight: 32, minWidth: 96, borderRadius: 16, paddingHorizontal: 14 },
   active: { backgroundColor: "#eeedff" },
   label: { color: "white", fontWeight: "700", fontSize: 11 },
 });
