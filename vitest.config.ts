@@ -27,7 +27,7 @@ export default defineConfig({
             name: "image-paths",
             enforce: "pre",
             transform: (code) =>
-              code.replace(/\brequire\(("[^"]+\.png")\)/g, "$1"),
+              code.replace(/\brequire\(("[^"]+\.(?:png|svg)")\)/g, "$1"),
           },
         ],
         resolve: { alias: { "@": path.resolve(__dirname, "src") } },

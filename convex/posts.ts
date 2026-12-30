@@ -9,6 +9,7 @@ import type { Id } from "./_generated/dataModel";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { attach, discard } from "./media";
 import { photoExpired } from "./model/errors";
+import { dropLikes } from "./model/commentLikes";
 import { findFollow } from "./model/follows";
 import { maxFollowing } from "./model/limits";
 import { getViewer, requireViewer } from "./model/viewer";
@@ -198,7 +199,7 @@ export const remove = mutation({
   },
 });
 
-/** Clears a deleted post's likes and comments in batches. */
+/** Clears a deleted post's likes, its comments and theirs in batches. */
 export const purge = internalMutation({
   args: { id: v.id("posts") },
   returns: v.null(),
@@ -213,8 +214,14 @@ export const purge = internalMutation({
       .withIndex("by_post", (q) => q.eq("postId", id))
       .take(batch);
     for (const row of likes) await ctx.db.delete("likes", row._id);
-    for (const row of comments) await ctx.db.delete("comments", row._id);
-    if (likes.length === batch || comments.length === batch)
+    let left = batch;
+    for (const row of comments) {
+      left -= await dropLikes(ctx, row._id, left);
+      // It has to stay until all its likes are gone, to find the others.
+      if (!left) break;
+      await ctx.db.delete("comments", row._id);
+    }
+    if (likes.length === batch || comments.length === batch || !left)
       await ctx.scheduler.runAfter(0, internal.posts.purge, { id });
     return null;
   },

@@ -154,6 +154,18 @@ export default defineSchema({
     .index("by_thread", ["postId", "parentId"])
     .index("by_parent", ["parentId"]),
 
+  // Separate from `comments` for the same reason as the upload tables above.
+  commentLikes: defineTable({
+    commentId: v.id("comments"),
+    profileId: v.id("profiles"),
+  }).index("by_comment_and_profile", ["commentId", "profileId"]),
+
+  /** How many likes a comment has. Missing while it has none. */
+  commentLikeCounts: defineTable({
+    commentId: v.id("comments"),
+    likes: v.number(),
+  }).index("by_comment", ["commentId"]),
+
   // Shared by exactly two members, each with their own row below.
   conversations: defineTable({}),
 

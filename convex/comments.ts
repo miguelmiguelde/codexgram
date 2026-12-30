@@ -3,6 +3,7 @@ import {
   paginationResultValidator,
 } from "convex/server";
 import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
   mutation,
@@ -10,6 +11,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
+import { dropLikes, likesOf } from "./model/commentLikes";
 import { limit } from "./model/limits";
 import { getViewer, requireViewer } from "./model/viewer";
 import { profileView, viewsFor } from "./model/views";
@@ -41,6 +43,8 @@ const commentView = v.object({
   text: v.string(),
   createdAt: v.number(),
   parentId: v.optional(v.id("comments")),
+  likes: v.number(),
+  liked: v.boolean(),
 });
 
 function commentsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
@@ -48,7 +52,12 @@ function commentsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
   return async (rows: Doc<"comments">[]) => {
     const views = await Promise.all(
       rows.map(async (row) => {
-        const author = await profile(row.authorId);
+        const [author, likes] = await Promise.all([
+          profile(row.authorId),
+          row.text
+            ? likesOf(ctx, row._id, viewerId)
+            : { likes: 0, liked: false },
+        ]);
         return (
           author && {
             id: row._id,
@@ -56,6 +65,7 @@ function commentsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
             text: row.text,
             createdAt: row._creationTime,
             parentId: row.parentId,
+            ...likes,
           }
         );
       }),
@@ -190,6 +200,12 @@ export const remove = mutation({
 
     if (await reply(id)) await ctx.db.patch("comments", id, { text: "" });
     else await ctx.db.delete("comments", id);
+
+    const batch = 100;
+    if ((await dropLikes(ctx, id, batch)) === batch)
+      await ctx.scheduler.runAfter(0, internal.likes.purgeComment, {
+        commentId: id,
+      });
 
     // A deleted comment goes away along with its last reply.
     if (comment.parentId) {
