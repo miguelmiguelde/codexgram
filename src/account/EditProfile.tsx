@@ -20,6 +20,13 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Avatar } from "@/feed/ProfileRow";
+import {
+  change,
+  changed,
+  withTyped,
+  type InterestsEdit,
+} from "./interests-draft";
+import { InterestsField } from "./InterestsField";
 import { usernameProblem } from "./names";
 import { api } from "../../convex/_generated/api";
 
@@ -28,13 +35,17 @@ export type Details = {
   username: string;
   bio: string;
   avatar?: string;
+  /** Missing while the backend doesn't know them. */
+  interests?: readonly string[];
 };
+/** What the member changed. The rest is missing, and stays as it is. */
+export type Changes = Partial<Omit<Details, "avatar">>;
 
 type Props = {
   profile: Details;
   /** One chosen just before Android closed the app. */
   recovered?: Photo;
-  onSave: (profile: Details, photo?: Photo) => Promise<void>;
+  onSave: (changes: Changes, photo?: Photo) => Promise<void>;
   onClose: () => void;
 };
 
@@ -62,6 +73,18 @@ const fields = [
     hint: "Tell people a little about yourself.",
   },
 ] as const;
+type Key = (typeof fields)[number]["key"];
+/** A field's text, and the value it had when the member began to change it. */
+type TextEdit = { from: string; text: string };
+const clean = (key: Key, text: string) =>
+  key === "username" ? text.trim().replace(/^@/, "") : text.trim();
+/** The value to save, which may be empty, or undefined if it's no change. */
+function changedText(key: Key, edit: TextEdit | undefined) {
+  if (!edit) return undefined;
+  const value = clean(key, edit.text);
+  return value === clean(key, edit.from) ? undefined : value;
+}
+
 const ink = "#11111e";
 const muted = "#525770";
 const accent = "#4e53f5";
@@ -73,29 +96,51 @@ export function EditProfile({ profile, recovered, onSave, onClose }: Props) {
   const { width } = useWindowDimensions();
   const { top, bottom } = useSafeAreaInsets();
   const s = Math.min(width, 500) / 426;
-  const [draft, setDraft] = useState(profile);
+  // Only what the member changed. The rest shows the latest, which can change
+  // while this is open.
+  const [edits, setEdits] = useState<Partial<Record<Key, TextEdit>>>({});
+  const textOf = (key: Key) => edits[key]?.text ?? profile[key];
+  // The backend can also start or stop knowing these meanwhile.
+  const latest = profile.interests;
+  const [edited, setEdited] = useState<InterestsEdit>();
+  const interests = edited?.draft ?? { interests: latest ?? [], text: "" };
   const [chosen, setPhoto] = useState<Photo>();
   const photo = chosen ?? recovered;
   const { userId } = useSessionState();
   const online = useConvexConnectionState().isWebSocketConnected;
   const [busy, setBusy] = useState(false);
-  const [focus, setFocus] = useState<keyof Details>();
-  const name = draft.name.trim();
-  const username = draft.username.trim().replace(/^@/, "");
+  const [focus, setFocus] = useState<Key>();
+  const name = clean("name", textOf("name"));
+  const username = clean("username", textOf("username"));
   const available = useQuery(
     api.profiles.usernameAvailable,
     usernameProblem(username) ? "skip" : { username },
   );
   const error = usernameProblem(username, available);
   const valid =
-    !!name && !!available && !busy && online && draft.bio.length <= bioLimit;
+    !!name &&
+    !!available &&
+    !busy &&
+    online &&
+    textOf("bio").length <= bioLimit &&
+    // What can't be seen isn't saved, so it's no reason to refuse either.
+    !(latest && withTyped(interests).problem);
 
   // Saving can’t be taken back, so nothing changes or closes until it ends.
   async function save() {
     Keyboard.dismiss();
     setBusy(true);
     try {
-      await onSave({ ...draft, name, username, bio: draft.bio.trim() }, photo);
+      await onSave(
+        {
+          username: changedText("username", edits.username),
+          name: changedText("name", edits.name),
+          bio: changedText("bio", edits.bio),
+          // One that was typed but not added is saved too.
+          interests: latest && changed(edited),
+        },
+        photo,
+      );
     } catch (failure) {
       showError("Couldn’t save your profile", failure);
       setBusy(false);
@@ -110,9 +155,12 @@ export function EditProfile({ profile, recovered, onSave, onClose }: Props) {
   }
 
   return (
-    <Modal animationType="slide" onRequestClose={() => {
+    <Modal
+      animationType="slide"
+      onRequestClose={() => {
         if (!busy) onClose();
-      }}>
+      }}
+    >
       {/* On iOS the scroll view makes room for the keyboard itself. */}
       <KeyboardAvoidingView
         behavior="padding"
@@ -215,7 +263,12 @@ export function EditProfile({ profile, recovered, onSave, onClose }: Props) {
             const bio = key === "bio";
             const missingName = key === "name" && !name;
             return (
-              <View key={key} style={{ marginBottom: (bio ? 38 : 22) * s }}>
+              <View
+                key={key}
+                style={{
+                  marginBottom: (bio && !latest ? 38 : 22) * s,
+                }}
+              >
                 <Text
                   style={{
                     fontSize: 18.5 * s,
@@ -253,12 +306,27 @@ export function EditProfile({ profile, recovered, onSave, onClose }: Props) {
                     accessibilityLabel={label}
                     testID={`edit-${key}`}
                     editable={!busy}
-                    value={draft[key]}
-                    onChangeText={(value) =>
-                      setDraft((current) => ({ ...current, [key]: value }))
+                    value={textOf(key)}
+                    onChangeText={(text) =>
+                      setEdits((current) => ({
+                        ...current,
+                        [key]: {
+                          from: current[key]?.from ?? profile[key],
+                          text,
+                        },
+                      }))
                     }
                     onFocus={() => setFocus(key)}
-                    onBlur={() => setFocus(undefined)}
+                    onBlur={() => {
+                      setFocus(undefined);
+                      // Back to the latest if nothing is left of the change.
+                      // Not while typing, which can pass through the old text.
+                      setEdits((current) =>
+                        changedText(key, current[key]) === undefined
+                          ? { ...current, [key]: undefined }
+                          : current,
+                      );
+                    }}
                     maxLength={bio ? bioLimit : 32}
                     multiline={bio}
                     autoCorrect={bio}
@@ -320,7 +388,7 @@ export function EditProfile({ profile, recovered, onSave, onClose }: Props) {
                         color: muted,
                       }}
                     >
-                      {draft.bio.length} / {bioLimit}
+                      {textOf("bio").length} / {bioLimit}
                     </Text>
                   )}
                 </View>
@@ -341,6 +409,16 @@ export function EditProfile({ profile, recovered, onSave, onClose }: Props) {
               </View>
             );
           })}
+          {latest && (
+            <InterestsField
+              draft={interests}
+              onChange={(apply) =>
+                setEdited((current) => change(current, latest, apply))
+              }
+              disabled={busy}
+              scale={s}
+            />
+          )}
           {!online && (
             <Text
               accessibilityLiveRegion="polite"

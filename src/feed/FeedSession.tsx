@@ -1,11 +1,16 @@
-import type { Details } from "@/account/EditProfile";
+import type { Changes } from "@/account/EditProfile";
 import { useLoadOnDemand } from "@/use-load-until";
 import { useUser } from "@clerk/expo";
 import { preparePhoto } from "@/photos/prepare";
 import { pickPhoto, type Photo } from "@/photos/picker";
 import { useRecoveredPhoto } from "@/photos/use-recovered-photo";
 import { usePaginatedQuery as useStreamedQuery } from "convex-helpers/react";
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import {
+  useConvex,
+  useMutation,
+  usePaginatedQuery,
+  useQuery,
+} from "convex/react";
 import { router } from "expo-router";
 import {
   createContext,
@@ -52,10 +57,12 @@ function useFeedState() {
     avatar: user?.imageUrl,
   };
 
+  const convex = useConvex();
   const updateProfile = useMutation(api.profiles.update);
   const { send, verify } = usePhotoUpload();
+  /** Saves only what was changed, so newer values of the rest stay. */
   async function saveProfile(
-    { username, name, bio }: Details,
+    { username, name, bio, interests }: Changes,
     photo?: Photo,
   ) {
     const avatarMediaId =
@@ -64,7 +71,26 @@ function useFeedState() {
         verify,
         upload: () => send(photo, { purpose: "avatar" }),
       }));
-    await updateProfile({ username, displayName: name, bio, avatarMediaId });
+    // Read only now, as the photo may have taken a while.
+    const latest = await convex.query(api.profiles.me);
+    // An older backend needs all three, so it's given the latest of the rest.
+    const rest =
+      latest && !latest.savesChanges
+        ? {
+            username: latest.username,
+            displayName: latest.displayName,
+            bio: latest.bio,
+          }
+        : {};
+    await updateProfile({
+      ...rest,
+      ...(username !== undefined && { username }),
+      ...(name !== undefined && { displayName: name }),
+      ...(bio !== undefined && { bio }),
+      ...(avatarMediaId && { avatarMediaId }),
+      // One that doesn't know interests would refuse any.
+      ...(interests && { interests: [...interests] }),
+    });
   }
 
   function hidePost(id: string) {

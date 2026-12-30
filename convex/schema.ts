@@ -28,6 +28,15 @@ export default defineSchema({
     .index("by_username", ["usernameKey"])
     .searchIndex("search_people", { searchField: "searchText" }),
 
+  /**
+   * What a member says they like. Without any there's no row. Separate from
+   * `profiles` for the same reason as the upload tables below.
+   */
+  profileInterests: defineTable({
+    profileId: v.id("profiles"),
+    interests: v.array(v.string()),
+  }).index("by_profile", ["profileId"]),
+
   follows: defineTable({
     followerId: v.id("profiles"),
     followingId: v.id("profiles"),

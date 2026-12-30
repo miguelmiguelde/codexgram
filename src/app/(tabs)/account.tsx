@@ -1,9 +1,9 @@
 import { EditProfileButton } from "@/account/EditProfileButton";
 import { ProfileView, useProfileScale } from "@/account/ProfileView";
+import { SettingsButton } from "@/account/SettingsButton";
 import { useFeedSession } from "@/feed/FeedSession";
 import { Image } from "expo-image";
 import { router } from "expo-router";
-import { SymbolView } from "expo-symbols";
 import { Pressable, StyleSheet } from "react-native";
 
 export default function AccountScreen() {
@@ -23,18 +23,7 @@ export default function AccountScreen() {
       }
       actions={
         <>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Settings"
-            style={styles.button}
-            onPress={() => router.push("/settings")}
-          >
-            <SymbolView
-              name={{ ios: "gearshape", android: "settings", web: "settings" }}
-              size={29 * s}
-              tintColor="#101017"
-            />
-          </Pressable>
+          <SettingsButton />
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Create post"

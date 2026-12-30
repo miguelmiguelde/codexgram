@@ -5,9 +5,19 @@ import {
 } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { mutation, query, type QueryCtx } from "./_generated/server";
+import {
+  mutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 import { photoExpired } from "./model/errors";
 import { areMutual } from "./model/follows";
+import {
+  cleanInterest,
+  interestProblem,
+  maxInterests,
+} from "./model/interests";
 import { searchTerm } from "./model/search";
 import { getViewer, requireViewer } from "./model/viewer";
 import { profileView, viewsFor } from "./model/views";
@@ -31,7 +41,44 @@ const detailedView = v.object({
   followers: v.number(),
   followed: v.number(),
   canMessage: v.boolean(),
+  interests: v.array(v.string()),
 });
+
+/** The member's own profile, as they edit it. */
+const ownView = v.object({
+  ...detailedView.fields,
+  // Tells the app that `update` can be given only what was changed.
+  savesChanges: v.literal(true),
+});
+
+const findInterests = (ctx: QueryCtx, profileId: Id<"profiles">) =>
+  ctx.db
+    .query("profileInterests")
+    .withIndex("by_profile", (q) => q.eq("profileId", profileId))
+    .unique();
+
+async function saveInterests(
+  ctx: MutationCtx,
+  profileId: Id<"profiles">,
+  values: string[],
+) {
+  // Checked first, so a long list isn't compared with itself.
+  if (values.length > maxInterests)
+    throw new ConvexError(`You can add up to ${maxInterests} interests.`);
+  const interests: string[] = [];
+  for (const value of values) {
+    const interest = cleanInterest(value);
+    const problem = interestProblem(interest, interests);
+    if (problem) throw new ConvexError(problem);
+    interests.push(interest);
+  }
+  const row = await findInterests(ctx, profileId);
+  if (!interests.length) {
+    if (row) await ctx.db.delete("profileInterests", row._id);
+  } else if (row)
+    await ctx.db.patch("profileInterests", row._id, { interests });
+  else await ctx.db.insert("profileInterests", { profileId, interests });
+}
 
 async function detailed(ctx: QueryCtx, viewer: Doc<"profiles">, id: Id<"profiles">) {
   const row = await ctx.db.get("profiles", id);
@@ -42,6 +89,7 @@ async function detailed(ctx: QueryCtx, viewer: Doc<"profiles">, id: Id<"profiles
     followers: row.followerCount,
     followed: row.followingCount,
     canMessage: await areMutual(ctx, viewer._id, id),
+    interests: (await findInterests(ctx, id))?.interests ?? [],
   };
 }
 
@@ -127,10 +175,11 @@ export const create = mutation({
 
 export const me = query({
   args: {},
-  returns: v.union(detailedView, v.null()),
+  returns: v.union(ownView, v.null()),
   handler: async (ctx) => {
     const viewer = await getViewer(ctx);
-    return viewer && (await detailed(ctx, viewer, viewer._id));
+    const profile = viewer && (await detailed(ctx, viewer, viewer._id));
+    return profile && { ...profile, savesChanges: true as const };
   },
 });
 
@@ -156,20 +205,39 @@ export const usernameAvailable = query({
   },
 });
 
+/**
+ * Changes only what it's given. Whatever is missing keeps its latest value, so
+ * phones that change different things don't undo each other's changes. An app
+ * from before this always gives the names and the bio.
+ */
 export const update = mutation({
   args: {
-    username: v.string(),
-    displayName: v.string(),
-    bio: v.string(),
+    username: v.optional(v.string()),
+    displayName: v.optional(v.string()),
+    bio: v.optional(v.string()),
     avatarMediaId: v.optional(v.id("media")),
+    interests: v.optional(v.array(v.string())),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
     const viewer = await requireViewer(ctx);
-    const names = await checkNames(ctx, args, viewer._id);
-    const bio = args.bio.trim();
-    if (bio.length > maxBio)
+    const { username, displayName } = args;
+    // Both are needed even for one, as people are searched by the two together.
+    const names =
+      username === undefined && displayName === undefined
+        ? {}
+        : await checkNames(
+            ctx,
+            {
+              username: username ?? viewer.username,
+              displayName: displayName ?? viewer.displayName,
+            },
+            viewer._id,
+          );
+    const bio = args.bio?.trim();
+    if (bio !== undefined && bio.length > maxBio)
       throw new ConvexError("Keep your bio under 150 characters.");
+    if (args.interests) await saveInterests(ctx, viewer._id, args.interests);
 
     const avatar = args.avatarMediaId;
     if (avatar && avatar !== viewer.avatarMediaId) {
@@ -186,8 +254,9 @@ export const update = mutation({
     }
     await ctx.db.patch("profiles", viewer._id, {
       ...names,
-      bio,
-      avatarMediaId: avatar ?? viewer.avatarMediaId,
+      // A patch with an undefined value would remove what's stored.
+      ...(bio !== undefined && { bio }),
+      ...(avatar && { avatarMediaId: avatar }),
     });
     return null;
   },

@@ -1,22 +1,16 @@
 import { useFeedSession } from "@/feed/FeedSession";
 import { useIsFocused } from "expo-router";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Pressable, StyleSheet, Text } from "react-native";
-import { EditProfile } from "./EditProfile";
+import { ProfileEditor } from "./ProfileEditor";
 import { useProfileScale } from "./ProfileView";
 
 const ink = "#101017";
 
 export function EditProfileButton() {
   const s = useProfileScale();
-  const { me, saveProfile, recovered, takeRecovered, holdRecovery } =
-    useFeedSession();
+  const { recovered, takeRecovered } = useFeedSession();
   const [editing, setEditing] = useState(false);
-  // Nothing recovered for a chat may take the member away from the editor.
-  useEffect(() => (editing ? holdRecovery() : undefined), [
-    editing,
-    holdRecovery,
-  ]);
   // Another profile screen may be mounted underneath.
   const focused = useIsFocused();
   const photo =
@@ -47,22 +41,7 @@ export function EditProfileButton() {
           Edit Profile
         </Text>
       </Pressable>
-      {(editing || photo) && me && (
-        <EditProfile
-          profile={{
-            name: me.displayName,
-            username: me.username,
-            bio: me.bio,
-            avatar: me.avatar,
-          }}
-          recovered={photo}
-          onClose={close}
-          onSave={async (value, picture) => {
-            await saveProfile(value, picture);
-            close();
-          }}
-        />
-      )}
+      <ProfileEditor editing={editing} recovered={photo} onClose={close} />
     </>
   );
 }

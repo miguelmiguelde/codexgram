@@ -54,9 +54,9 @@ function SessionRoutes() {
                 <Stack.Screen
                   name="settings"
                   options={{
-                    headerShown: true,
-                    title: "Settings",
-                    headerBackTitle: "Profile",
+                    animation:
+                      Platform.OS === "ios" ? "slide_from_bottom" : undefined,
+                    gestureEnabled: false,
                   }}
                 />
                 {/* Not a modal: iOS would show a profile opened from here as

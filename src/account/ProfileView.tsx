@@ -1,11 +1,15 @@
 import { Avatar } from "@/feed/ProfileRow";
-import type { Post } from "@/feed/posts";
+import { isVideo, type Post } from "@/feed/posts";
 import type { Person } from "@/feed/profiles";
 import type { api } from "../../convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
 import { MemberPhoto } from "@/photos/MemberPhoto";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { Icon } from "@/Icon";
+import { InterestPills } from "./InterestPills";
+import { ProfileTabs, type ProfileTab } from "./ProfileTabs";
 import {
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -53,6 +57,9 @@ export function ProfileView({
 }: Props) {
   const { top } = useSafeAreaInsets();
   const s = useProfileScale();
+  const [tab, setTab] = useState<ProfileTab>("posts");
+  const shown =
+    tab === "videos" ? tiles.results.filter(isVideo) : tiles.results;
   return (
     <View style={styles.page}>
       <ScrollView
@@ -64,7 +71,9 @@ export function ProfileView({
             e.contentSize.height -
             e.contentOffset.y -
             e.layoutMeasurement.height;
-          if (left < 600 && tiles.status === "CanLoadMore") tiles.loadMore(30);
+          // Older photos would add nothing to Videos.
+          if (tab === "posts" && left < 600 && tiles.status === "CanLoadMore")
+            tiles.loadMore(30);
         }}
         contentContainerStyle={{
           paddingTop: Math.max(45 * s, clearStatusBar ? top : top - 20),
@@ -163,18 +172,41 @@ export function ProfileView({
               {profile.bio}
             </Text>
           )}
+          {/* A backend from before interests leaves them out. */}
+          {!!profile?.interests?.length && (
+            <InterestPills interests={profile.interests} scale={s} />
+          )}
         </View>
         {button}
+        <ProfileTabs selected={tab} onSelect={setTab} scale={s} />
+        {!shown.length &&
+          (tiles.status === "LoadingFirstPage" ? (
+            <ActivityIndicator color="#4935ff" style={{ marginTop: 48 * s }} />
+          ) : (
+            <View
+              testID={"no-" + tab}
+              style={{ alignItems: "center", gap: 10 * s, marginTop: 44 * s }}
+            >
+              <Icon
+                name={tab === "videos" ? "video" : "grid"}
+                size={42 * s}
+                color="#9a9eb3"
+              />
+              <Text style={{ color: muted, fontSize: 17 * s, fontWeight: "600" }}>
+                {tab === "videos" ? "No videos yet" : "No posts yet"}
+              </Text>
+            </View>
+          ))}
         <View
           style={{
             flexDirection: "row",
             flexWrap: "wrap",
             paddingHorizontal: 5 * s,
             gap: 3.5 * s,
-            marginTop: 24.5 * s,
+            marginTop: 5 * s,
           }}
         >
-          {tiles.results.map((tile, index) => (
+          {shown.map((tile, index) => (
             <Pressable
               key={tile.id}
               testID={"profile-tile-" + tile.id}
