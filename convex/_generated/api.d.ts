@@ -16,6 +16,7 @@ import type * as likes from "../likes.js";
 import type * as media from "../media.js";
 import type * as messages from "../messages.js";
 import type * as model_cloudinary from "../model/cloudinary.js";
+import type * as model_commentLikes from "../model/commentLikes.js";
 import type * as model_errors from "../model/errors.js";
 import type * as model_follows from "../model/follows.js";
 import type * as model_limits from "../model/limits.js";
@@ -42,6 +43,7 @@ declare const fullApi: ApiFromModules<{
   media: typeof media;
   messages: typeof messages;
   "model/cloudinary": typeof model_cloudinary;
+  "model/commentLikes": typeof model_commentLikes;
   "model/errors": typeof model_errors;
   "model/follows": typeof model_follows;
   "model/limits": typeof model_limits;

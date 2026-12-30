@@ -1,10 +1,18 @@
 import { Image } from "expo-image";
 import { SymbolView } from "expo-symbols";
 import { useEffect, useRef, useState } from "react";
-import { BackHandler, Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  BackHandler,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Avatar } from "./ProfileRow";
 import type { Comment } from "./Comments";
+import { useCommentLike } from "./Likes";
 import { openProfile } from "./open-profile";
 import { timeAgo } from "./time-ago";
 
@@ -48,16 +56,19 @@ export function CommentRow({ row, now, onReply, onOptions }: Props) {
           <Text style={styles.time}>{timeAgo(row.createdAt, now)}</Text>
         </View>
         <Text style={styles.body}>{row.text}</Text>
-        <Pressable
-          testID={"reply-" + row.id}
-          accessibilityRole="button"
-          accessibilityLabel={"Reply to " + author.username}
-          onPress={onReply}
-          style={styles.action}
-          hitSlop={5}
-        >
-          <Text style={styles.label}>Reply</Text>
-        </Pressable>
+        <View style={styles.actions}>
+          <Pressable
+            testID={"reply-" + row.id}
+            accessibilityRole="button"
+            accessibilityLabel={"Reply to " + author.username}
+            onPress={onReply}
+            style={styles.action}
+            hitSlop={5}
+          >
+            <Text style={styles.label}>Reply</Text>
+          </Pressable>
+          {hasLikes(row) && <CommentLike row={row} />}
+        </View>
       </View>
       {author.own && (
         <Pressable
@@ -81,6 +92,44 @@ export function CommentRow({ row, now, onReply, onOptions }: Props) {
         </Pressable>
       )}
     </View>
+  );
+}
+
+/** A backend from before comment likes leaves these out, whatever the types say. */
+const hasLikes = ({ likes, liked }: Partial<Comment>) =>
+  likes !== undefined && liked !== undefined;
+
+function CommentLike({ row }: { row: Comment }) {
+  const { liked, likes, toggleLike } = useCommentLike(row);
+  const whose = `${row.author.username}’s ${row.parentId ? "reply" : "comment"}`;
+  return (
+    <Pressable
+      testID={"like-comment-" + row.id}
+      accessibilityRole="button"
+      accessibilityLabel={`${liked ? "Unlike" : "Like"} ${whose}`}
+      accessibilityState={{ selected: liked }}
+      accessibilityValue={{ text: likes === 1 ? "1 like" : `${likes} likes` }}
+      onPress={toggleLike}
+      style={({ pressed }) => [styles.like, pressed && { opacity: 0.7 }]}
+      hitSlop={{ top: 6, bottom: 6, right: 12 }}
+    >
+      {liked ? (
+        <Image
+          source={require("../../assets/images/explore/heart-filled.svg")}
+          style={{ width: 17, height: 17 }}
+        />
+      ) : Platform.OS === "ios" ? (
+        <SymbolView name="heart" size={17} tintColor="#606475" />
+      ) : (
+        // The same heart as Android's symbol. That one is drawn as text, which
+        // grows with the system's text size and gets cut off.
+        <Image
+          source={require("../../assets/images/explore/heart-outline.svg")}
+          style={{ width: 17, height: 17 }}
+        />
+      )}
+      <Text style={[styles.label, styles.likes]}>{likes}</Text>
+    </Pressable>
   );
 }
 
@@ -180,6 +229,16 @@ const styles = StyleSheet.create({
   body: { fontSize: 16, lineHeight: 22, color: "#15141e", marginTop: 2 },
   deleted: { color: "#606475", fontSize: 15, marginTop: 16, marginLeft: 58 },
   label: { fontSize: 14, fontWeight: "600", color: "#606475" },
+  actions: { flexDirection: "row", alignItems: "center" },
+  like: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+  },
+  // Equal-width digits, so a changing count doesn't move.
+  likes: { fontVariant: ["tabular-nums"] },
   action: { alignSelf: "flex-start", paddingVertical: 7, paddingRight: 12 },
   more: {
     width: 36,
