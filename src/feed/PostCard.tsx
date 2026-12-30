@@ -2,6 +2,7 @@ import { PostPhoto } from "@/feed/PostPhoto";
 import { usePostLike } from "./Likes";
 import { Image } from "expo-image";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import type { HomeLayout } from "./home-layout";
 import type { Post } from "./posts";
 import { Avatar } from "./ProfileRow";
 import { timeAgo } from "./time-ago";
@@ -9,7 +10,7 @@ import { timeAgo } from "./time-ago";
 type Props = {
   post: Post;
   now: number;
-  scale: number;
+  layout: HomeLayout;
   onProfile: () => void;
   onComments: () => void;
   onMore: () => void;
@@ -18,11 +19,12 @@ type Props = {
 export function PostCard({
   post,
   now,
-  scale: s,
+  layout,
   onProfile,
   onComments,
   onMore,
 }: Props) {
+  const s = layout.scale;
   const { liked, likes, toggleLike } = usePostLike(post);
   const comments = post.comments;
   const body = { fontSize: 16.85 * s, lineHeight: 22.5 * s, color: "#101016" };
@@ -58,7 +60,9 @@ export function PostCard({
           >
             {post.author.username}
           </Text>
-          <Text style={[body, styles.muted]}>{timeAgo(post.createdAt, now)}</Text>
+          <Text style={[body, styles.muted]}>
+            {timeAgo(post.createdAt, now)}
+          </Text>
         </View>
         <Pressable
           accessibilityRole="button"
@@ -73,7 +77,7 @@ export function PostCard({
           />
         </Pressable>
       </View>
-      <PostPhoto post={post} scale={s} />
+      <PostPhoto post={post} layout={layout} />
       <View
         style={[
           styles.row,
@@ -135,7 +139,7 @@ export function PostCard({
       <View
         style={{
           backgroundColor: "#dedfe5",
-          marginHorizontal: 7 * s,
+          marginHorizontal: layout.margin,
           marginTop: (post.caption ? 17 : 8) * s,
           height: s,
         }}

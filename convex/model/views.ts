@@ -27,6 +27,8 @@ export const postView = v.object({
   photo: v.string(),
   thumbnail: v.string(),
   ratio: v.number(),
+  /** Whether `ratio` is real. Older photos can be without a width or height. */
+  measured: v.boolean(),
   caption: v.string(),
   createdAt: v.number(),
   likes: v.number(),
@@ -90,6 +92,7 @@ export function viewsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
       photo: photoPath(media._id, "full"),
       thumbnail: photoPath(media._id, "thumbnail"),
       ratio: (media.width ?? 1) / (media.height ?? 1),
+      measured: !!media.width && !!media.height,
       caption: row.caption,
       createdAt: row._creationTime,
       likes: row.likeCount,

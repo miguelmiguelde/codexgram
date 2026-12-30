@@ -33,6 +33,7 @@ const written = (author: Partial<Post["author"]> = {}): Post => ({
   photo: "/photo",
   thumbnail: "/thumbnail",
   ratio: 1,
+  measured: true,
   caption: "Hello",
   createdAt: Date.now(),
   likes: 2,
