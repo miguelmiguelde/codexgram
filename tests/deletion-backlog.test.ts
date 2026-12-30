@@ -171,6 +171,10 @@ describe("photos in use", () => {
     used[2] = await ana.upload("message", ben.id);
     used[3] = await ana.upload("message", ben.id);
     await ana.send(ben.id, "", { mediaIds: [used[2], used[3]] });
+    // Each upload is checked again after a day. If that were still to come, the
+    // clock could skip to it during the sweep, while requests are being signed
+    // on another thread. They'd count as lost then, and be asked for again.
+    await s.settle();
     const theirs = [...s.files];
     expect(theirs).toHaveLength(4);
     s.calls.length = 0;
