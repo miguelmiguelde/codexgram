@@ -500,13 +500,21 @@ describe("only the first address's deletion is left, still failing", () => {
     for (let i = 0; i < 5; i++) await s.pass(MINUTE);
     recover();
     let answer: ((response: Response) => void) | undefined;
-    s.rules.push((method, file) =>
-      method === "destroy" && file === sourceFile(s.id) && !answer
-        ? new Promise((yes) => (answer = yes))
-        : undefined,
-    );
-    for (let i = 0; i < 20 && !answer; i++)
+    let ask!: () => void;
+    const asked = new Promise<void>((yes) => (ask = yes));
+    s.rules.push((method, file) => {
+      if (method !== "destroy" || file !== sourceFile(s.id) || answer)
+        return undefined;
+      ask();
+      return new Promise((yes) => (answer = yes));
+    });
+    for (let i = 0; i < 20 && !answer; i++) {
       await vi.advanceTimersByTimeAsync(MINUTE);
+      // The request is signed on another thread, which takes real time. Without
+      // waiting for it, all 20 minutes can go by first. `pass` would wait for
+      // the deletion's end, which needs the answer.
+      await Promise.race([asked, s.t.finishInProgressScheduledFunctions()]);
+    }
     expect(answer).toBeDefined();
     s.upgrade();
     answer!(Response.json({ result: "not found" }));
