@@ -199,7 +199,11 @@ function Chat({ id }: { id: string | null }) {
         style: "destructive",
         onPress: () => discard(item.clientId),
       },
-      { text: "Try again", onPress: () => retry(item.clientId) },
+      // A post that's gone, or for someone who can't get it, would only fail
+      // again.
+      ...(item.share && !(item.share.preview && thread?.canSend)
+        ? []
+        : [{ text: "Try again", onPress: () => retry(item.clientId) }]),
     ]);
   }
 
@@ -211,6 +215,8 @@ function Chat({ id }: { id: string | null }) {
         key: item.clientId,
         outgoing: true,
         text: item.text,
+        post: item.share?.preview,
+        onOpenPost: () => item.share && openPost(item.share.postId),
         photos: item.photos.map(({ file, progress }, position) => ({
           position,
           ratio: file.width / file.height || 1,
@@ -233,6 +239,9 @@ function Chat({ id }: { id: string | null }) {
     history.results.map((row) => ({
       ...row,
       key: row.clientId ?? row.id,
+      // With a post it's only a stand-in, for where that can't be shown.
+      text: row.post === undefined ? row.text : "",
+      onOpenPost: () => row.post && openPost(row.post.id),
       photos: row.photos.map((photo) => ({
         ...photo,
         messageId: row.id,
@@ -611,6 +620,13 @@ function Chat({ id }: { id: string | null }) {
       <ActionMenu menu={menu} onClose={() => setMenu(undefined)} />
     </SafeAreaView>
   );
+}
+
+/** The original, wherever it was shared. */
+function openPost(id: string) {
+  Keyboard.dismiss();
+  // `navigate`, so a double tap opens it once.
+  router.navigate({ pathname: "/post/[id]", params: { id } });
 }
 
 function openPhoto(

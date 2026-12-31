@@ -1,8 +1,10 @@
+import { SaveButton, ShareButton } from "@/feed/PostButtons";
 import { PostPhoto } from "@/feed/PostPhoto";
 import { usePostLike } from "./Likes";
 import { Image } from "expo-image";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import type { HomeLayout } from "./home-layout";
+import { useActionRow } from "./action-row";
+import { widestColumn, type HomeLayout } from "./home-layout";
 import type { Post } from "./posts";
 import { Avatar } from "./ProfileRow";
 import { timeAgo } from "./time-ago";
@@ -28,8 +30,21 @@ export function PostCard({
   const { liked, likes, toggleLike } = usePostLike(post);
   const comments = post.comments;
   const body = { fontSize: 16.85 * s, lineHeight: 22.5 * s, color: "#101016" };
-  const action = [styles.action, { gap: 7 * s, paddingHorizontal: 7 * s }];
-  const count = [styles.count, { fontSize: 17.4 * s }];
+  const { gap, label, text } = useActionRow((window) => ({
+    width: Math.min(window, widestColumn) - 23 * s,
+    // Four icons, the padding of their buttons, and a gap before each count.
+    fixed: (31 + 3 * 27 + 8 * 7 + 2 * 7) * s,
+    gap: 12 * s,
+    smallestGap: 2 * s,
+    fontSize: 17.4 * s,
+    counts: [likes, comments],
+  }));
+  const action = [
+    styles.action,
+    // Counts give way before the other buttons do.
+    { gap: 7 * s, paddingHorizontal: 7 * s, flexShrink: 1 },
+  ];
+  const count = { ...text, style: [styles.count, text.style] };
   return (
     <View>
       <View
@@ -81,7 +96,12 @@ export function PostCard({
       <View
         style={[
           styles.row,
-          { height: 44 * s, paddingLeft: 11 * s, gap: 12 * s },
+          {
+            height: 44 * s,
+            paddingLeft: 11 * s,
+            paddingRight: 12 * s,
+            gap,
+          },
         ]}
       >
         <Pressable
@@ -104,7 +124,7 @@ export function PostCard({
             style={{ width: 31 * s, height: 27 * s }}
             contentFit="contain"
           />
-          <Text style={count}>{likes}</Text>
+          <Text {...count}>{label(likes)}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -120,8 +140,10 @@ export function PostCard({
             source={require("../../assets/images/home/comment.png")}
             style={{ width: 27 * s, height: 24 * s }}
           />
-          <Text style={count}>{comments}</Text>
+          <Text {...count}>{label(comments)}</Text>
         </Pressable>
+        <ShareButton post={post} size={27 * s} padding={7 * s} />
+        <SaveButton post={post} size={27 * s} padding={7 * s} />
       </View>
       {!!post.caption && (
         <Text

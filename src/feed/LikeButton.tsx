@@ -1,14 +1,16 @@
+import { Icon } from "@/Icon";
 import { Image } from "expo-image";
-import { SymbolView } from "expo-symbols";
-import { Pressable, StyleSheet, Text } from "react-native";
+import { Pressable, StyleSheet, Text, type TextProps } from "react-native";
 import { usePostLike, type Likeable } from "./Likes";
 
 type Props = {
   post: Likeable;
   overlay?: boolean;
+  /** How to write the count, where there may be little room for it. */
+  count?: { label: (likes: number) => string; text: TextProps };
 };
 
-export function LikeButton({ post, overlay = false }: Props) {
+export function LikeButton({ post, overlay = false, count: shown }: Props) {
   const { liked, likes, toggleLike } = usePostLike(post);
   const size = overlay ? 15 : 27;
   const color = overlay ? "white" : "#15141e";
@@ -23,6 +25,8 @@ export function LikeButton({ post, overlay = false }: Props) {
       onPress={toggleLike}
       style={({ pressed }) => [
         styles.button,
+        // It gives way before the other buttons do.
+        shown && { flexShrink: 1 },
         overlay && styles.overlay,
         pressed && { opacity: 0.7 },
       ]}
@@ -33,21 +37,21 @@ export function LikeButton({ post, overlay = false }: Props) {
           style={{ width: size, height: size }}
         />
       ) : (
-        <SymbolView
-          name={{ ios: "heart", android: "favorite", web: "favorite" }}
-          size={size}
-          tintColor={color}
-        />
+        <Icon name="heart" size={size} color={color} />
       )}
       <Text
-        style={{
-          color,
-          fontSize: overlay ? 12 : 17,
-          fontWeight: "700",
-          fontVariant: ["tabular-nums"],
-        }}
+        {...shown?.text}
+        style={[
+          {
+            color,
+            fontSize: overlay ? 12 : 17,
+            fontWeight: "700",
+            fontVariant: ["tabular-nums"],
+          },
+          shown?.text.style,
+        ]}
       >
-        {likes}
+        {shown ? shown.label(likes) : likes}
       </Text>
     </Pressable>
   );

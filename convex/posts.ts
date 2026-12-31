@@ -17,14 +17,14 @@ import { postView, viewsFor } from "./model/views";
 import schema from "./schema";
 
 const maxCaption = 500;
-// Convex allows 4,096 index ranges in one query. Showing a post takes up to 4:
-// its author, whether they're followed, its photo and the viewer's like.
-// Merging takes 3 for each account when a page has a start and an end, so 1,001
-// accounts leave room for about 270 posts.
+// Convex allows 4,096 index ranges in one query. Showing a post takes up to 5:
+// its author, whether they're followed, its photo, and the viewer's like and
+// bookmark. Merging takes 3 for each account when a page has a start and an end,
+// so 1,001 accounts leave room for about 210 posts.
 const maxMerged = 100;
 // How many posts one page may look through for someone who follows very many.
 // That takes 1 each on top, for up to twice as many posts.
-const maxScanned = 350;
+const maxScanned = 330;
 const nothing = { page: [], isDone: true, continueCursor: "" };
 
 /** The member's own posts and those of accounts they follow, newest first. */
@@ -199,7 +199,7 @@ export const remove = mutation({
   },
 });
 
-/** Clears a deleted post's likes, its comments and theirs in batches. */
+/** Clears a deleted post's likes, bookmarks, comments and theirs in batches. */
 export const purge = internalMutation({
   args: { id: v.id("posts") },
   returns: v.null(),
@@ -209,11 +209,16 @@ export const purge = internalMutation({
       .query("likes")
       .withIndex("by_post_and_profile", (q) => q.eq("postId", id))
       .take(batch);
+    const saves = await ctx.db
+      .query("savedPosts")
+      .withIndex("by_post", (q) => q.eq("postId", id))
+      .take(batch);
     const comments = await ctx.db
       .query("comments")
       .withIndex("by_post", (q) => q.eq("postId", id))
       .take(batch);
     for (const row of likes) await ctx.db.delete("likes", row._id);
+    for (const row of saves) await ctx.db.delete("savedPosts", row._id);
     let left = batch;
     for (const row of comments) {
       left -= await dropLikes(ctx, row._id, left);
@@ -221,7 +226,7 @@ export const purge = internalMutation({
       if (!left) break;
       await ctx.db.delete("comments", row._id);
     }
-    if (likes.length === batch || comments.length === batch || !left)
+    if ([likes, saves, comments].some((rows) => rows.length === batch) || !left)
       await ctx.scheduler.runAfter(0, internal.posts.purge, { id });
     return null;
   },

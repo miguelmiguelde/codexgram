@@ -10,6 +10,7 @@ export const maxFollowing = 1000;
 const limiter = new RateLimiter(components.rateLimiter, {
   like: { kind: "token bucket", rate: 60, period: MINUTE },
   commentLike: { kind: "token bucket", rate: 60, period: MINUTE },
+  save: { kind: "token bucket", rate: 60, period: MINUTE },
   follow: { kind: "token bucket", rate: 30, period: MINUTE },
   comment: { kind: "token bucket", rate: 20, period: MINUTE },
   message: { kind: "token bucket", rate: 60, period: MINUTE },
@@ -28,6 +29,7 @@ export async function limit(
   name:
     | "like"
     | "commentLike"
+    | "save"
     | "follow"
     | "comment"
     | "message"

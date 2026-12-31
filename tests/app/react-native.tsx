@@ -3,6 +3,8 @@ import { useState, type ReactNode } from "react";
 /** Stands in for React Native, for `vi.mock`. Shows its views as elements. */
 export function reactNative({
   alert,
+  announce = () => {},
+  window = () => ({ width: 400, height: 800, fontScale: 1 }),
   os = "ios",
   platform = { OS: os },
   appState = {
@@ -11,6 +13,9 @@ export function reactNative({
   },
 }: {
   alert: (...args: unknown[]) => void;
+  /** What a screen reader is told to say. */
+  announce?: (text: string) => void;
+  window?: () => { width: number; height: number; fontScale: number };
   os?: string;
   /** Instead of `os`, for one that changes. */
   platform?: { OS: string };
@@ -80,7 +85,11 @@ export function reactNative({
         {children}
       </div>
     ),
-    Text: Box,
+    Text: ({ numberOfLines, ...props }: Props & { numberOfLines?: number }) => (
+      <div data-testid={props.testID} data-lines={numberOfLines}>
+        {props.children}
+      </div>
+    ),
     View: Box,
     // Only the innermost one handles a tap, as on a phone.
     Pressable: ({
@@ -89,13 +98,16 @@ export function reactNative({
       onPress,
       onLongPress,
       disabled,
+      accessibilityLabel,
     }: Props & {
       onPress?: () => void;
       onLongPress?: () => void;
       disabled?: boolean;
+      accessibilityLabel?: string;
     }) => (
       <div
         data-testid={testID}
+        aria-label={accessibilityLabel}
         onContextMenu={(event) => {
           if (!onLongPress) return;
           event.stopPropagation();
@@ -148,11 +160,12 @@ export function reactNative({
         ))}
       </div>
     ),
+    AccessibilityInfo: { announceForAccessibility: announce },
     Alert: { alert },
     AppState: appState,
     Keyboard: { dismiss: () => {} },
     Platform: platform,
     StyleSheet: { create: (styles: object) => styles },
-    useWindowDimensions: () => ({ width: 400, height: 800 }),
+    useWindowDimensions: window,
   };
 }

@@ -4,24 +4,28 @@ import { Pressable, StyleSheet, View } from "react-native";
 const tabs = [
   { key: "posts", label: "Posts", icon: "grid" },
   { key: "videos", label: "Videos", icon: "video" },
+  { key: "saved", label: "Saved", icon: "bookmark" },
 ] as const;
 
 export type ProfileTab = (typeof tabs)[number]["key"];
 
 type Props = {
   selected: ProfileTab;
+  /** Saved is private, so only the member's own profile has it. */
+  hasSaved: boolean;
   onSelect: (tab: ProfileTab) => void;
   scale: number;
 };
 
 /** Chooses what the grid on a profile shows. */
-export function ProfileTabs({ selected, onSelect, scale: s }: Props) {
+export function ProfileTabs({ selected, hasSaved, onSelect, scale: s }: Props) {
+  const shown = tabs.filter(({ key }) => key !== "saved" || hasSaved);
   return (
     <View
       accessibilityRole="tablist"
       style={[styles.bar, { marginTop: 14 * s }]}
     >
-      {tabs.map(({ key, label, icon }) => {
+      {shown.map(({ key, label, icon }) => {
         const active = key === selected;
         return (
           <Pressable

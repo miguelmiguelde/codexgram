@@ -15,6 +15,7 @@ vi.mock("convex/react", () => ({
 }));
 vi.mock("@/feed/time-ago", () => ({ useNow: () => 0 }));
 vi.mock("@/feed/ProfileRow", () => ({ Avatar: () => null }));
+vi.mock("@/share/UnsentShares", () => ({ UnsentShares: () => null }));
 vi.mock("expo-router", () => ({ router: {} }));
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("react-native-safe-area-context", () => ({

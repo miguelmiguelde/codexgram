@@ -1,7 +1,11 @@
 import { errorMessage, expiredPhotos, isPhotoExpired } from "@/errors";
 import { preparePhoto } from "@/photos/prepare";
+import type { Post } from "@/feed/posts";
+import type { Profile } from "@/feed/profiles";
 import type { Photo } from "@/photos/picker";
+import { ConvexError } from "convex/values";
 import type { Id } from "../../convex/_generated/dataModel";
+import { sharedPost, type SharedPost } from "./shared-post";
 
 export type OutgoingPhoto = {
   file: Photo;
@@ -16,6 +20,14 @@ export type Outgoing = {
   to: Id<"profiles">;
   text: string;
   photos: readonly OutgoingPhoto[];
+  /** The post it's about, on its own. */
+  share?: {
+    postId: Id<"posts">;
+    /** Kept, as the chat may not exist yet if it fails. */
+    person: Profile;
+    /** Null once the post is gone. Then it can only be discarded. */
+    preview: SharedPost | null;
+  };
   /** The photos it was last sent with. The server may have the message already. */
   offered?: readonly Id<"media">[];
   createdAt: number;
@@ -38,6 +50,7 @@ type Server = {
     to: Id<"profiles">;
     text: string;
     mediaIds: Id<"media">[];
+    postId?: Id<"posts">;
   }) => Promise<Id<"messages">>;
   /** Removes uploads whose message was given up, unless it was sent after all. */
   abandon: (mediaIds: Id<"media">[]) => Promise<unknown>;
@@ -54,7 +67,15 @@ type State = {
    * while sending load from the server.
    */
   delivered: Readonly<Record<string, Id<"messages">>>;
+  /** Posts that arrived, by `shareKey`. For as long as the member is signed in. */
+  shared: ReadonlySet<string>;
 };
+
+/** One post for one person. */
+export const shareKey = (to: Id<"profiles">, postId: Id<"posts">) =>
+  `${to}/${postId}`;
+
+const postGone = "This post is no longer available.";
 
 // How many delivered photos to remember. Older ones load from the server.
 const maxRemembered = 100;
@@ -87,7 +108,12 @@ const without = <T>(record: Readonly<Record<string, T>>, key: string) => {
  * end if it's sent again.
  */
 export class OutboxQueue {
-  private state: State = { items: [], sentPhotos: {}, delivered: {} };
+  private state: State = {
+    items: [],
+    sentPhotos: {},
+    delivered: {},
+    shared: new Set(),
+  };
   private listeners = new Set<() => void>();
   /** The last message in line for each person who has any. */
   private lastTurn = new Map<Id<"profiles">, Promise<void>>();
@@ -111,12 +137,52 @@ export class OutboxQueue {
     text: string,
     photos: readonly Photo[] = [],
     after: number = 0,
-  ) => {
+  ) => this.add(to, { text }, photos, after);
+
+  /**
+   * Shares a post with someone, once. While that's on its way or after it has
+   * arrived, asking again changes nothing. After a failure it sends the same
+   * message again.
+   */
+  share = (person: Profile, post: Post) => {
+    const { id: to } = person;
+    if (this.state.shared.has(shareKey(to, post.id))) return;
+    const item = this.state.items.find(
+      (item) => item.to === to && item.share?.postId === post.id,
+    );
+    if (item) return this.retry(item.clientId);
+    const share = { postId: post.id, person, preview: sharedPost(post) };
+    return this.add(to, { text: "", share });
+  };
+
+  /**
+   * A post was deleted, so nothing of it is shown any more, and sending it is no
+   * use. One that's being delivered may have arrived before that.
+   */
+  forgetPost = (postId: Id<"posts">) =>
+    this.update({
+      items: this.state.items.map((item) =>
+        item.share?.postId === postId && item.share.preview
+          ? {
+              ...item,
+              share: { ...item.share, preview: null },
+              error: item.delivering ? item.error : postGone,
+            }
+          : item,
+      ),
+    });
+
+  private add(
+    to: Id<"profiles">,
+    content: Pick<Outgoing, "text" | "share">,
+    photos: readonly Photo[] = [],
+    after: number = 0,
+  ) {
     const newest = this.state.items.find((item) => item.to === to);
     const item: Outgoing = {
       clientId: this.server.newId(),
       to,
-      text,
+      ...content,
       photos: photos.map((file) => ({ file, progress: 0 })),
       createdAt: Math.max(
         Date.now(),
@@ -134,11 +200,11 @@ export class OutboxQueue {
         : this.state.sentPhotos,
     });
     return this.enqueue(item);
-  };
+  }
 
   retry = (clientId: string) => {
     const item = this.find(clientId);
-    if (!item?.error) return;
+    if (!item?.error || item.share?.preview === null) return;
     // The same clientId, so it can't be delivered twice.
     this.change(clientId, { error: undefined });
     return this.enqueue({ ...item, error: undefined });
@@ -174,8 +240,15 @@ export class OutboxQueue {
   };
 
   /** All at once, so a photo on screen is always either sending or delivered. */
-  private settle({ clientId, photos }: Outgoing, messageId: Id<"messages">) {
+  private settle(
+    { clientId, to, photos, share }: Outgoing,
+    messageId: Id<"messages">,
+  ) {
     const items = this.state.items.filter((item) => item.clientId !== clientId);
+    if (share) {
+      const shared = new Set(this.state.shared).add(shareKey(to, share.postId));
+      return this.update({ items, shared });
+    }
     if (!photos.length) return this.update({ items });
     const delivered = { ...this.state.delivered, [clientId]: messageId };
     const sentPhotos = { ...this.state.sentPhotos };
@@ -241,13 +314,23 @@ export class OutboxQueue {
   }
 
   private async deliver(
-    { clientId, to, text }: Outgoing,
+    { clientId, to, text, share }: Outgoing,
     mediaIds: Id<"media">[],
   ) {
     this.stopIfDiscarded(clientId);
+    // It went while this was waiting for its turn.
+    if (this.find(clientId)?.share?.preview === null)
+      throw new ConvexError(postGone);
     this.change(clientId, { delivering: true, offered: mediaIds });
     try {
-      return await this.server.deliver({ clientId, to, text, mediaIds });
+      return await this.server.deliver({
+        clientId,
+        to,
+        text,
+        mediaIds,
+        // Left out otherwise, as an older backend would refuse it.
+        ...(share && { postId: share.postId }),
+      });
     } catch (error) {
       this.change(clientId, { delivering: false });
       throw error;

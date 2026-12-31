@@ -1,9 +1,13 @@
+import { useFeedSession } from "@/feed/FeedSession";
 import { Avatar } from "@/feed/ProfileRow";
 import { isVideo, type Post } from "@/feed/posts";
 import type { Person } from "@/feed/profiles";
-import type { api } from "../../convex/_generated/api";
+import { api } from "../../convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
 import { MemberPhoto } from "@/photos/MemberPhoto";
+import { useLoadOnDemand } from "@/use-load-until";
+import { usePaginatedQuery } from "convex/react";
+import { router } from "expo-router";
 import { useState, type ReactNode } from "react";
 import { Icon } from "@/Icon";
 import { InterestPills } from "./InterestPills";
@@ -44,6 +48,29 @@ type Props = {
   onOpenPost: (id: string) => void;
 };
 
+const empty = {
+  posts: { icon: "grid", text: "No posts yet" },
+  videos: { icon: "video", text: "No videos yet" },
+  saved: { icon: "bookmark", text: "No saved posts yet" },
+} as const;
+
+/** The posts the member saved. Loaded once they're first wanted. */
+function useSavedPosts(wanted: boolean) {
+  const [opened, setOpened] = useState(wanted);
+  if (wanted && !opened) setOpened(true);
+  const saved = usePaginatedQuery(
+    api.saves.list,
+    wanted || opened ? {} : "skip",
+    { initialNumItems: 30 },
+  );
+  // Posts that were deleted are left out, so a page may hold few or none.
+  const loadMore = useLoadOnDemand(saved, saved.results.length, {
+    atLeast: 12,
+    count: 30,
+  });
+  return { ...saved, loadMore };
+}
+
 /** The profile layout shared by the Profile tab and other members' profiles. */
 export function ProfileView({
   person,
@@ -58,8 +85,19 @@ export function ProfileView({
   const { top } = useSafeAreaInsets();
   const s = useProfileScale();
   const [tab, setTab] = useState<ProfileTab>("posts");
-  const shown =
-    tab === "videos" ? tiles.results.filter(isVideo) : tiles.results;
+  const { me } = useFeedSession();
+  // A backend from before saved posts doesn't say that it has them.
+  const hasSaved = !!profile?.own && !!me?.sharesPosts;
+  const isSaved = hasSaved && tab === "saved";
+  const saved = useSavedPosts(isSaved);
+  const shown = isSaved
+    ? saved.results
+    : tab === "videos"
+      ? tiles.results.filter(isVideo)
+      : tiles.results;
+  const isLoading = isSaved
+    ? saved.status !== "Exhausted"
+    : tiles.status === "LoadingFirstPage";
   return (
     <View style={styles.page}>
       <ScrollView
@@ -71,6 +109,7 @@ export function ProfileView({
             e.contentSize.height -
             e.contentOffset.y -
             e.layoutMeasurement.height;
+          if (isSaved && left < 600) saved.loadMore();
           // Older photos would add nothing to Videos.
           if (tab === "posts" && left < 600 && tiles.status === "CanLoadMore")
             tiles.loadMore(30);
@@ -178,9 +217,14 @@ export function ProfileView({
           )}
         </View>
         {button}
-        <ProfileTabs selected={tab} onSelect={setTab} scale={s} />
+        <ProfileTabs
+          selected={tab}
+          hasSaved={hasSaved}
+          onSelect={setTab}
+          scale={s}
+        />
         {!shown.length &&
-          (tiles.status === "LoadingFirstPage" ? (
+          (isLoading ? (
             <ActivityIndicator color="#4935ff" style={{ marginTop: 48 * s }} />
           ) : (
             <View
@@ -188,12 +232,12 @@ export function ProfileView({
               style={{ alignItems: "center", gap: 10 * s, marginTop: 44 * s }}
             >
               <Icon
-                name={tab === "videos" ? "video" : "grid"}
+                name={empty[tab].icon}
                 size={42 * s}
                 color="#9a9eb3"
               />
               <Text style={{ color: muted, fontSize: 17 * s, fontWeight: "600" }}>
-                {tab === "videos" ? "No videos yet" : "No posts yet"}
+                {empty[tab].text}
               </Text>
             </View>
           ))}
@@ -212,7 +256,15 @@ export function ProfileView({
               testID={"profile-tile-" + tile.id}
               accessibilityRole="imagebutton"
               accessibilityLabel={tile.caption || "View photo"}
-              onPress={() => onOpenPost(tile.id)}
+              onPress={() =>
+                // By itself, because the others around it are by other people.
+                isSaved
+                  ? router.push({
+                      pathname: "/post/[id]",
+                      params: { id: tile.id },
+                    })
+                  : onOpenPost(tile.id)
+              }
               style={{
                 width: (index % 3 === 1 ? 132.5 : 138) * s,
                 height: (index < 3 ? 113 : 103) * s,

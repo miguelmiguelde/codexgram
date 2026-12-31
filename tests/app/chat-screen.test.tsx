@@ -5,7 +5,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { forgetAlerts } from "@/alert";
 import ChatScreen from "@/app/chat/[id]";
-import { OutboxProvider } from "@/chat/Outbox";
+import { OutboxProvider, useOutbox } from "@/chat/Outbox";
+import type { Post } from "@/feed/posts";
+import type { Profile } from "@/feed/profiles";
 import { photoGap, photoRows } from "@/chat/photo-rows";
 import type { Photo } from "@/photos/picker";
 import { getFunctionName } from "convex/server";
@@ -44,11 +46,13 @@ vi.mock("convex/react", async (original) => ({
     ] ?? deliver,
   useQuery: () => ({
     person: { id: "b0b0b0b0b0b0b0b0b0", username: "bob" },
-    canSend: true,
+    canSend,
     unread: 0,
   }),
   usePaginatedQuery: () => history,
 }));
+/** Whether they follow each other. */
+let canSend = true;
 /** What was found after Android closed the app. */
 let recovered: object | undefined;
 const takeRecovered = vi.fn(() => void (recovered = undefined));
@@ -79,7 +83,10 @@ vi.mock("@/photos/picker", () => ({
   pickPhotos: (...args: unknown[]) => pick(...args),
   takePhoto: async () => chosen,
 }));
-vi.mock("@/photos/MemberPhoto", () => ({ useMemberPhoto: () => ({}) }));
+vi.mock("@/photos/MemberPhoto", () => ({
+  useMemberPhoto: () => ({}),
+  MemberPhoto: ({ source }: { source: string }) => <img alt={source} />,
+}));
 vi.mock("@/feed/open-profile", () => ({ openProfile: () => {} }));
 let ids = 0;
 vi.mock("expo-crypto", () => ({ randomUUID: () => `client${++ids}` }));
@@ -191,6 +198,7 @@ beforeEach(async () => {
   pick.mockReset().mockResolvedValue([chosen]);
   clearMemoryCache.mockClear();
   recovered = undefined;
+  canSend = true;
   takeRecovered.mockClear();
   history = { results: [], status: "Exhausted", loadMore: vi.fn() };
   document.body.innerHTML = "<div></div>";
@@ -907,4 +915,129 @@ test("iOS waits for the menu to be gone, or its next dialog would be lost", asyn
   expect(alert).not.toHaveBeenCalled();
   await tap("modal-gone");
   expect(alert.mock.calls.map(([title]) => title)).toEqual(["Delete this photo?"]);
+});
+
+describe("a shared post", () => {
+  const original = {
+    id: "post1",
+    author: { username: "cat" },
+    photo: "/photos/m1/full",
+    caption: "Sunset",
+  };
+  const row = (extra: object) => ({
+    id: "m1",
+    outgoing: false,
+    text: "Shared a post",
+    photos: [],
+    batch: false,
+    createdAt: 1000,
+    post: original,
+    ...extra,
+  });
+
+  test("shows the original's author, photo and caption, and opens it", async () => {
+    await receive([row({})]);
+    const card = find("shared-post-post1")!;
+    expect(card.textContent).toContain("cat");
+    expect(card.textContent).toContain("Sunset");
+    // Its own photo, not one of the chat.
+    expect(card.querySelector("img")!.getAttribute("alt")).toBe(original.photo);
+    expect(shown()).not.toContain("Shared a post");
+    await tap("shared-post-post1");
+    expect(navigate).toHaveBeenCalledWith({
+      pathname: "/post/[id]",
+      params: { id: "post1" },
+    });
+  });
+
+  test("becomes unavailable when the original goes, and opens nothing", async () => {
+    await receive([row({})]);
+    await receive([row({ post: null })]);
+    expect(shown()).toContain("Post unavailable");
+    expect(shown()).not.toMatch(/cat|Sunset|Shared a post/);
+    expect(document.querySelector("img")).toBe(null);
+    await tap("post-unavailable");
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  test.each([original, null])("can be deleted like any message", async (post) => {
+    await receive([row({ outgoing: true, clientId: "c1", post })]);
+    await hold(post ? "shared-post-post1" : "bubble-c1");
+    await press("Delete for me");
+    expect(remove).toHaveBeenCalledWith({ id: "m1", scope: "me" });
+  });
+
+  test("a text that says the same stays a text", async () => {
+    await receive([row({ post: undefined })]);
+    expect(shown()).toContain("Shared a post");
+  });
+
+  describe("on its way", () => {
+    let outbox!: ReturnType<typeof useOutbox>;
+    const seeOutbox = (now: typeof outbox) => void (outbox = now);
+    function Outbox() {
+      seeOutbox(useOutbox());
+      return null;
+    }
+    const redraw = () =>
+      act(async () =>
+        root.render(
+          <OutboxProvider>
+            <Outbox />
+            <ChatScreen />
+          </OutboxProvider>,
+        ),
+      );
+    const post = {
+      ...original,
+      author: { ...original.author, bio: "", displayName: "" },
+    } as unknown as Post;
+    const bob = { id: "b0b0b0b0b0b0b0b0b0", username: "bob" } as Profile;
+    const options = () => buttons().map(({ text }) => text);
+
+    beforeEach(async () => {
+      await redraw();
+      deliver.mockRejectedValue(new Error("offline"));
+      await act(async () => void outbox.share(bob, post));
+    });
+
+    test("it's in the chat, and can be sent again or deleted", async () => {
+      expect(shown()).toContain("Sunset");
+      expect(shown()).toContain("Not sent. Tap for options.");
+      await tap("shared-post-post1");
+      expect(navigate).not.toHaveBeenCalled();
+      await press("Try again");
+      expect(
+        deliver.mock.calls.map(([{ clientId, postId }]) => [clientId, postId]),
+      ).toEqual([
+        ["client1", "post1"],
+        ["client1", "post1"],
+      ]);
+      await tap("shared-post-post1");
+      await press("Delete");
+      expect(shown()).toBe("");
+    });
+
+    test("one whose original is gone shows nothing of it, and can only be deleted", async () => {
+      await act(async () => outbox.forgetPost("post1" as never));
+      expect(shown()).toContain("Post unavailable");
+      expect(shown()).not.toMatch(/cat|Sunset/);
+      expect(document.querySelector("img")).toBe(null);
+      await tap("bubble-client1");
+      expect(options()).toEqual(["Cancel", "Delete"]);
+      await press("Delete");
+      expect(shown()).toBe("");
+    });
+
+    test("without following each other it can't be sent again, until they do", async () => {
+      canSend = false;
+      await redraw();
+      await tap("shared-post-post1");
+      expect(options()).toEqual(["Cancel", "Delete"]);
+      canSend = true;
+      await redraw();
+      await tap("shared-post-post1");
+      expect(options()).toContain("Try again");
+    });
+  });
 });

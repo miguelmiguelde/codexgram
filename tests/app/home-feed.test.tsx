@@ -119,6 +119,10 @@ vi.mock("@/feed/FeedSession", () => ({
 vi.mock("@/feed/Likes", () => ({
   usePostLike: () => ({ liked: false, likes: 3, toggleLike }),
 }));
+vi.mock("@/feed/PostButtons", () => ({
+  SaveButton: () => null,
+  ShareButton: () => null,
+}));
 vi.mock("@/feed/PhotoGestures", () => ({
   PhotoGestures: (props: {
     testID: string;
