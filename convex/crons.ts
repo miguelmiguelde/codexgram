@@ -12,4 +12,11 @@ crons.interval(
   {},
 );
 
+crons.interval(
+  "remove expired stories",
+  { minutes: 30 },
+  internal.stories.sweep,
+  {},
+);
+
 export default crons;

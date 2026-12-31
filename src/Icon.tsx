@@ -14,6 +14,11 @@ const icons = {
   grid: ["square.grid.3x3", require("../assets/images/icons/grid.svg")],
   bookmark: ["bookmark", require("../assets/images/icons/bookmark.svg")],
   heart: ["heart", require("../assets/images/icons/heart.svg")],
+  plus: ["plus", require("../assets/images/icons/plus.svg")],
+  pause: ["pause.fill", require("../assets/images/icons/pause.svg")],
+  play: ["play.fill", require("../assets/images/icons/play.svg")],
+  trash: ["trash", require("../assets/images/icons/trash.svg")],
+  eye: ["eye", require("../assets/images/icons/eye.svg")],
   video: ["play.rectangle", require("../assets/images/icons/video.svg")],
 } as const satisfies Record<string, readonly [SFSymbol, unknown]>;
 

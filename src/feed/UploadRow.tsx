@@ -3,12 +3,19 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { Upload } from "./publish-queue";
 
 type Props = {
-  upload: Upload;
+  upload: Pick<Upload, "photo" | "progress" | "error">;
+  /** What it becomes. */
+  kind?: "post" | "story";
   onRetry: () => void;
   onDiscard: () => void;
 };
 
-export function UploadRow({ upload, onRetry, onDiscard }: Props) {
+export function UploadRow({
+  upload,
+  kind = "post",
+  onRetry,
+  onDiscard,
+}: Props) {
   const { photo, progress, error } = upload;
   return (
     <View style={styles.row} testID="upload-row">
@@ -16,7 +23,7 @@ export function UploadRow({ upload, onRetry, onDiscard }: Props) {
       <View style={{ flex: 1, gap: 6 }}>
         <Text accessibilityLiveRegion="polite" style={styles.title}>
           {error
-            ? "Couldn’t share your post"
+            ? `Couldn’t share your ${kind}`
             : progress < 1
               ? "Uploading…"
               : "Finishing up…"}
@@ -40,6 +47,7 @@ export function UploadRow({ upload, onRetry, onDiscard }: Props) {
             <Text style={styles.link}>Retry</Text>
           </Pressable>
           <Pressable
+            testID="discard-upload"
             accessibilityRole="button"
             hitSlop={10}
             onPress={onDiscard}

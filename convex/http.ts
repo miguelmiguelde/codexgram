@@ -74,6 +74,17 @@ http.route({
   ),
 });
 
+/** Stories, for their owner and followers, until they expire. */
+http.route({
+  pathPrefix: "/story-photos/",
+  method: "GET",
+  handler: photos(async (ctx, id, size) =>
+    size === "full"
+      ? await ctx.runQuery(internal.stories.photoUrl, { id, now: Date.now() })
+      : [],
+  ),
+});
+
 /** Posts and profile pictures, for signed-in members. */
 http.route({
   pathPrefix: "/photos/",

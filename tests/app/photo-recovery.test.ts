@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   forgetPicker,
+  pickPhoto,
   pickPhotos,
   recoverPhoto,
   takePhoto,
@@ -20,7 +21,8 @@ const gallery = vi.fn();
 const camera = vi.fn();
 
 vi.mock("expo-secure-store", () => ({
-  setItemAsync: async (key: string, value: string) => void secure.set(key, value),
+  setItemAsync: async (key: string, value: string) =>
+    void secure.set(key, value),
   getItemAsync: async (key: string) => {
     const value = secure.get(key) ?? null;
     await reading;
@@ -95,7 +97,12 @@ const photo = (name: string): Photo => {
   files.set(uri, { text: name, modifiedAt: Date.now() });
   return { uri, width: 3, height: 2 } as Photo;
 };
-const purpose: PickerPurpose = { kind: "chat", to: "bob", userId: "u1", draft: "d1" };
+const purpose: PickerPurpose = {
+  kind: "chat",
+  to: "bob",
+  userId: "u1",
+  draft: "d1",
+};
 const never = () => new Promise<never>(() => {});
 /** Opens the gallery or camera, where Android then closes the app. */
 async function interrupt(open: () => Promise<unknown>) {
@@ -121,7 +128,9 @@ afterEach(() => void vi.restoreAllMocks());
 describe("a message Android interrupted by closing the app", () => {
   test("gets back its text and earlier photos along with the new ones", async () => {
     const before = [photo("a"), photo("b")];
-    await interrupt(() => pickPhotos(purpose, 8, { text: "trip", photos: before }));
+    await interrupt(() =>
+      pickPhotos(purpose, 8, { text: "trip", photos: before }),
+    );
     pending = { assets: [photo("c")] };
     const found = await recoverPhoto("u1");
     expect(found?.purpose).toEqual(purpose);
@@ -134,7 +143,9 @@ describe("a message Android interrupted by closing the app", () => {
   });
 
   test("gets them back when nothing was chosen in the end", async () => {
-    await interrupt(() => pickPhotos(purpose, 9, { text: "", photos: [photo("a")] }));
+    await interrupt(() =>
+      pickPhotos(purpose, 9, { text: "", photos: [photo("a")] }),
+    );
     const found = await recoverPhoto("u1");
     expect(found?.photos).toEqual([]);
     expect(found?.draft?.photos).toHaveLength(1);
@@ -182,7 +193,9 @@ describe("a message Android interrupted by closing the app", () => {
 
   test("survives a second tap while the gallery is open", async () => {
     const before = [photo("a")];
-    await interrupt(() => pickPhotos(purpose, 9, { text: "trip", photos: before }));
+    await interrupt(() =>
+      pickPhotos(purpose, 9, { text: "trip", photos: before }),
+    );
     // What Expo answers when one is open already.
     for (const launch of [gallery, camera])
       launch.mockResolvedValue({ canceled: true, assets: null });
@@ -213,7 +226,10 @@ describe("a message Android interrupted by closing the app", () => {
   });
 
   test("a damaged or older draft doesn't get in the way of the photos", async () => {
-    for (const text of ["{", JSON.stringify({ draft: "d0", text: "old", photos: [] })]) {
+    for (const text of [
+      "{",
+      JSON.stringify({ draft: "d0", text: "old", photos: [] }),
+    ]) {
       gallery.mockClear();
       await interrupt(() => pickPhotos(purpose, 10, { text: "x", photos: [] }));
       files.set("file:///cache/chat-draft.json", { text, modifiedAt: 0 });
@@ -308,7 +324,9 @@ describe.each(["gallery", "camera"] as const)(
     }
     /** B's entry, text, photos and lock are all still there. */
     async function expectBKept({ pickPhotos }: Pick<Picker, "pickPhotos">) {
-      expect(JSON.parse(secure.get("photo-picker-purpose")!)).toMatchObject(next);
+      expect(JSON.parse(secure.get("photo-picker-purpose")!)).toMatchObject(
+        next,
+      );
       expect(
         JSON.parse(files.get("file:///cache/chat-draft.json")!.text),
       ).toMatchObject({
@@ -411,3 +429,58 @@ describe.each(["gallery", "camera"] as const)(
     });
   },
 );
+
+describe("a story photo Android interrupted by closing the app", () => {
+  const story: PickerPurpose = { kind: "story", userId: "u1" };
+  // Ends what the test before left open.
+  beforeEach(() => forgetPicker());
+
+  test("comes back from the gallery, once, and only to that member", async () => {
+    await interrupt(() => pickPhoto(story));
+    pending = { assets: [photo("c")] };
+    const found = await recoverPhoto("u1");
+    expect(found?.purpose).toEqual(story);
+    expect(uris(found?.photos)).toEqual(uris(pending.assets));
+    pending = null;
+    expect(await recoverPhoto("u1")).toBe(null);
+  });
+
+  test("several come back together, in the order they were chosen", async () => {
+    await interrupt(() => pickPhotos(story, 10));
+    pending = { assets: [photo("c"), photo("a"), photo("b")] };
+    const found = await recoverPhoto("u1");
+    expect(found?.purpose).toEqual(story);
+    expect(uris(found?.photos)).toEqual(uris(pending.assets));
+  });
+
+  test("isn't given to the next member", async () => {
+    await interrupt(() => pickPhoto(story));
+    pending = { assets: [photo("c")] };
+    expect(await recoverPhoto("u2")).toBe(null);
+    expect(await recoverPhoto("u1")).toBe(null);
+  });
+
+  test("comes back from the camera", async () => {
+    photo("older");
+    await interrupt(() => takePhoto(story));
+    const taken = photo("taken");
+    const found = await recoverPhoto("u1");
+    expect(found?.purpose).toEqual(story);
+    expect(uris(found?.photos)).toEqual([taken.uri]);
+  });
+
+  test("is reported when it can't be told which one it was", async () => {
+    await interrupt(() => takePhoto(story));
+    photo("taken");
+    files.delete("file:///cache/camera-before.json");
+    expect(await recoverPhoto("u1")).toMatchObject({
+      photos: [],
+      isLost: true,
+    });
+  });
+
+  test("leaves nothing when the camera was closed", async () => {
+    await interrupt(() => takePhoto(story));
+    expect(await recoverPhoto("u1")).toBe(null);
+  });
+});

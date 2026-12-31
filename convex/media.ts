@@ -186,7 +186,7 @@ export const authorizeUpload = mutation({
   },
 });
 
-/** Marks a photo as used by a post, profile or message, so it never expires. */
+/** Marks a photo as used by a post, story, profile or message, so it never expires. */
 export async function attach(ctx: MutationCtx, mediaId: Id<"media">) {
   await ctx.db.patch("media", mediaId, { status: "attached" });
   const upload = await findUpload(ctx, mediaId);
@@ -243,6 +243,7 @@ export const verify = action({
       if (width > 0 && height > 0 && version) {
         await ctx.runMutation(internal.media.markReady, {
           mediaId,
+          purpose,
           width,
           height,
           version,
@@ -407,15 +408,19 @@ const moveChatPhoto = (mediaId: Id<"media">) =>
 export const markReady = internalMutation({
   args: {
     mediaId: v.id("media"),
+    // Checks that an older backend had begun don't say it.
+    purpose: v.optional(mediaPurpose),
     width: v.number(),
     height: v.number(),
     version: v.number(),
   },
   returns: v.null(),
-  handler: async (ctx, { mediaId, ...details }) => {
+  handler: async (ctx, { mediaId, purpose, ...details }) => {
     const media = await ctx.db.get("media", mediaId);
     // Removed while Cloudinary was moving it, so the cleanup may have missed it.
-    if (!media) await deleteFile(ctx, chatPublicIdFor(mediaId));
+    // Only chat photos move.
+    if (!media && (purpose ?? "message") === "message")
+      await deleteFile(ctx, chatPublicIdFor(mediaId));
     if (media?.status !== "pending") return null;
     await closeMoves(ctx, mediaId);
     await stopTracking(ctx, mediaId);
@@ -457,14 +462,23 @@ export const photoUrl = internalQuery({
       const owner = await ctx.db.get("profiles", media.ownerId);
       if (owner?.avatarMediaId !== media._id || size !== "avatar") return [];
     } else return [];
-    const move = await findMove(ctx, media._id);
-    // The old address first: if the file has left it, it's at the new one.
-    const places = !move ? [false] : move.movedAt ? [true] : [false, true];
-    return await Promise.all(
-      places.map((moved) => deliveryUrl(media, size, moved)),
-    );
+    return await photoPlaces(ctx, media, size);
   },
 });
+
+/** The addresses a photo's file can be at, for whoever may see it. */
+export async function photoPlaces(
+  ctx: QueryCtx,
+  media: Doc<"media">,
+  size: "full" | "thumbnail" | "avatar",
+) {
+  const move = await findMove(ctx, media._id);
+  // The old address first: if the file has left it, it's at the new one.
+  const places = !move ? [false] : move.movedAt ? [true] : [false, true];
+  return await Promise.all(
+    places.map((moved) => deliveryUrl(media, size, moved)),
+  );
+}
 
 export const expire = internalMutation({
   args: { mediaId: v.id("media") },
@@ -508,11 +522,11 @@ export async function discard(ctx: MutationCtx, mediaId: Id<"media">) {
   }
 }
 
-/** Discards a photo once no message, post or profile shows it any more. */
+/** Discards a photo once no message, post, story or profile shows it any more. */
 export async function discardUnused(ctx: MutationCtx, mediaId: Id<"media">) {
   const media = await ctx.db.get("media", mediaId);
   if (!media) return;
-  const [message, extra, post, owner] = await Promise.all([
+  const [message, extra, post, story, owner] = await Promise.all([
     ctx.db
       .query("messages")
       .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
@@ -525,15 +539,20 @@ export async function discardUnused(ctx: MutationCtx, mediaId: Id<"media">) {
       .query("posts")
       .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
       .first(),
+    ctx.db
+      .query("stories")
+      .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
+      .first(),
     ctx.db.get("profiles", media.ownerId),
   ]);
-  if (!message && !extra && !post && owner?.avatarMediaId !== mediaId)
-    await discard(ctx, mediaId);
+  const isUsed =
+    message || extra || post || story || owner?.avatarMediaId === mediaId;
+  if (!isUsed) await discard(ctx, mediaId);
 }
 
 /**
- * Removes chat photos that were uploaded for a message the member then gave up,
- * instead of keeping them for a day. One that was sent after all stays.
+ * Removes photos that were uploaded for a message or stories the member then gave
+ * up, instead of keeping them for a day. One that was used after all stays.
  */
 export const abandon = mutation({
   args: { mediaIds: v.array(v.id("media")) },
@@ -544,7 +563,7 @@ export const abandon = mutation({
       const media = await ctx.db.get("media", mediaId);
       if (
         media?.ownerId === viewer._id &&
-        media.purpose === "message" &&
+        media.purpose !== "avatar" &&
         media.status !== "attached"
       )
         await discardUnused(ctx, mediaId);

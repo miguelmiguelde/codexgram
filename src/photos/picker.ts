@@ -492,8 +492,8 @@ export async function takePhoto(purpose: PickerPurpose, draft?: ChatDraft) {
 
 /**
  * The photos chosen just before Android closed the app, if this same member
- * chose them. More than one is only possible for a chat, which also gets back
- * what the message had before, even if nothing was added to it. Null on iOS,
+ * chose them. More than one is only possible for a chat or stories. A chat also
+ * gets back what the message had before, even if nothing was added to it. Null on iOS,
  * and whenever there's nothing to recover. If they were chosen but couldn't be
  * read, it says so with `isLost`.
  *
@@ -782,9 +782,9 @@ async function collect(saved: string, id: string, purpose: PickerPurpose) {
     await noting;
     throw error;
   }
-  // Only a chat has the camera, and a place to ask.
-  const retake =
-    !!(shot?.isUnclear || kept?.isUnclear) && purpose.kind === "chat";
+  const isUnclear = !!(shot?.isUnclear || kept?.isUnclear);
+  // Only a chat has a place to ask. For a story, the photo counts as lost.
+  const retake = isUnclear && purpose.kind === "chat";
   const found: Interrupted = {
     id,
     purpose,
@@ -792,7 +792,7 @@ async function collect(saved: string, id: string, purpose: PickerPurpose) {
     draft: kept?.draft,
     ...(retake && { retake: true as const }),
     // The camera's photo may still have been found.
-    ...(isLost &&
+    ...((isLost || isUnclear) &&
       !retake &&
       !chosen.length &&
       !shot?.photo && { isLost: true as const }),

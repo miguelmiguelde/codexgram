@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 export function reactNative({
   alert,
   announce = () => {},
+  isReadOut = () => false,
   window = () => ({ width: 400, height: 800, fontScale: 1 }),
   os = "ios",
   platform = { OS: os },
@@ -15,15 +16,26 @@ export function reactNative({
   alert: (...args: unknown[]) => void;
   /** What a screen reader is told to say. */
   announce?: (text: string) => void;
+  /** Whether there is one. */
+  isReadOut?: () => boolean;
   window?: () => { width: number; height: number; fontScale: number };
   os?: string;
   /** Instead of `os`, for one that changes. */
   platform?: { OS: string };
   appState?: object;
 }) {
-  type Props = { children?: ReactNode; testID?: string };
-  const Box = ({ children, testID }: Props) => (
-    <div data-testid={testID}>{children}</div>
+  type Props = {
+    children?: ReactNode;
+    testID?: string;
+    accessibilityElementsHidden?: boolean;
+  };
+  const Box = ({ children, testID, accessibilityElementsHidden }: Props) => (
+    <div
+      data-testid={testID}
+      aria-hidden={accessibilityElementsHidden || undefined}
+    >
+      {children}
+    </div>
   );
   /**
    * "modal-back" is Android's Back button. On iOS a closed one is there until
@@ -97,17 +109,23 @@ export function reactNative({
       testID,
       onPress,
       onLongPress,
+      onPressIn,
+      onPressOut,
       disabled,
       accessibilityLabel,
     }: Props & {
       onPress?: () => void;
       onLongPress?: () => void;
+      onPressIn?: () => void;
+      onPressOut?: () => void;
       disabled?: boolean;
       accessibilityLabel?: string;
     }) => (
       <div
         data-testid={testID}
         aria-label={accessibilityLabel}
+        onMouseDown={onPressIn}
+        onMouseUp={onPressOut}
         onContextMenu={(event) => {
           if (!onLongPress) return;
           event.stopPropagation();
@@ -160,7 +178,11 @@ export function reactNative({
         ))}
       </div>
     ),
-    AccessibilityInfo: { announceForAccessibility: announce },
+    AccessibilityInfo: {
+      announceForAccessibility: announce,
+      isScreenReaderEnabled: async () => isReadOut(),
+      addEventListener: () => ({ remove: () => {} }),
+    },
     Alert: { alert },
     AppState: appState,
     Keyboard: { dismiss: () => {} },

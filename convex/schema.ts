@@ -48,7 +48,7 @@ export default defineSchema({
     ownerId: v.id("profiles"),
     purpose: mediaPurpose,
     // pending: upload authorized. ready: Cloudinary confirmed the file.
-    // attached: used by a post, profile or message.
+    // attached: used by a post, story, profile or message.
     status: v.union(
       v.literal("pending"),
       v.literal("ready"),
@@ -163,6 +163,55 @@ export default defineSchema({
     .index("by_profile", ["profileId"])
     .index("by_profile_and_post", ["profileId", "postId"])
     .index("by_post", ["postId"]),
+
+  /**
+   * Photos that can be seen for a day. Their media has the purpose "post", and
+   * these four are separate tables, for the same reason as the upload tables
+   * above. Removed once deleted or expired, along with the photo.
+   */
+  stories: defineTable({
+    authorId: v.id("profiles"),
+    mediaId: v.id("media"),
+    // Recognizes a phone publishing the same story again.
+    clientId: v.string(),
+    expiresAt: v.number(),
+  })
+    .index("by_author", ["authorId", "expiresAt"])
+    .index("by_author_and_client", ["authorId", "clientId"])
+    .index("by_media", ["mediaId"])
+    .index("by_expiry", ["expiresAt"]),
+
+  /**
+   * Stories deleted before their time was up, kept until then, so that a phone
+   * publishing one again doesn't bring it back.
+   */
+  deletedStories: defineTable({
+    authorId: v.id("profiles"),
+    clientId: v.string(),
+    expiresAt: v.number(),
+  })
+    .index("by_author_and_client", ["authorId", "clientId"])
+    .index("by_expiry", ["expiresAt"]),
+
+  /** One row for each member who saw a story. Only its owner can list them. */
+  storyViews: defineTable({
+    storyId: v.id("stories"),
+    // Whose story it is.
+    authorId: v.id("profiles"),
+    profileId: v.id("profiles"),
+  })
+    .index("by_story", ["storyId"])
+    .index("by_story_and_profile", ["storyId", "profileId"])
+    .index("by_profile_and_author", ["profileId", "authorId"]),
+
+  /**
+   * Missing while nobody saw it. Not on the story itself, or each view would
+   * have every follower's phone load the stories again.
+   */
+  storyViewCounts: defineTable({
+    storyId: v.id("stories"),
+    views: v.number(),
+  }).index("by_story", ["storyId"]),
 
   comments: defineTable({
     postId: v.id("posts"),
