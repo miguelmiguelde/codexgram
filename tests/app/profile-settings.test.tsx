@@ -24,6 +24,8 @@ const ana = {
   interests: ["photography", "coffee"] as string[] | undefined,
   // Missing from an older backend, which needs every name and the bio.
   savesChanges: true as true | undefined,
+  // Missing from one that doesn't know saved posts.
+  sharesPosts: true as true | undefined,
 };
 let me = ana;
 let shown: typeof ana | null = null;
@@ -43,6 +45,10 @@ const page = {
   status: "Exhausted",
   loadMore: () => {},
 };
+const loadingPage = { results: [], status: "LoadingFirstPage", loadMore: () => {} };
+/** What the member saved, and what it was asked for with. */
+let saved = { results: [] as object[], status: "Exhausted", loadMore: vi.fn() };
+let savedArgs: unknown[] = [];
 /** Which posts count as videos. In the app none do yet. */
 let videos: string[] = [];
 vi.mock("@/feed/posts", async (original) => {
@@ -62,7 +68,14 @@ vi.mock("convex/react", async (original) => ({
           "profiles:get": shown,
           "profiles:usernameAvailable": true,
         }[getFunctionName(query)],
-  usePaginatedQuery: () => page,
+  usePaginatedQuery: (
+    query: Parameters<typeof getFunctionName>[0],
+    args: unknown,
+  ) => {
+    const isSaved = getFunctionName(query) === "saves:list";
+    if (isSaved) savedArgs.push(args);
+    return args === "skip" ? loadingPage : isSaved ? saved : page;
+  },
   useMutation: (mutation: Parameters<typeof getFunctionName>[0]) =>
     getFunctionName(mutation) === "profiles:update" ? update : async () => {},
   useConvex: () => ({ query: async () => me }),
@@ -155,6 +168,8 @@ beforeEach(() => {
   videos = [];
   page.results = [];
   page.status = "Exhausted";
+  saved = { results: [], status: "Exhausted", loadMore: vi.fn() };
+  savedArgs = [];
   vi.clearAllMocks();
 });
 afterEach(async () => {
@@ -331,7 +346,8 @@ describe.each(screens)("the tabs on %s profile", (_, profile, screen) => {
     page.results = ["a", "b", "c"].map((id) => ({ id, caption: "" }));
     videos = ["b"];
     await open(screen());
-    expect(all("profile-tab-")).toHaveLength(2);
+    // Only their own has Saved.
+    expect(find("profile-tab-saved") !== null).toBe(profile.own);
     expect(grid()).toEqual(["a", "b", "c"]);
     await tap("profile-tab-videos");
     expect(grid()).toEqual(["b"]);
@@ -365,6 +381,91 @@ describe.each(screens)("the tabs on %s profile", (_, profile, screen) => {
     expect(find("no-videos")).not.toBe(null);
     await tap("profile-tab-posts");
     expect(find("no-posts")!.textContent).toBe("No posts yet");
+  });
+});
+
+describe("the Saved tab", () => {
+  const own = [
+    ["the Profile tab", () => <AccountScreen />],
+    ["the member's own profile page", () => <ProfileScreen />],
+  ] as const;
+
+  test.each(own)("on %s shows the saved posts, not their own", async (_, screen) => {
+    shown = ana;
+    page.results = [{ id: "mine", caption: "" }];
+    saved.results = ["c", "a"].map((id) => ({ id, caption: "" }));
+    await open(screen());
+    expect(find("profile-tab-saved")).not.toBe(null);
+    // Not before it's wanted.
+    expect(savedArgs.every((args) => args === "skip")).toBe(true);
+    await tap("profile-tab-saved");
+    expect(grid()).toEqual(["c", "a"]);
+    await tap("profile-tile-c");
+    // Without `source`, which would swipe through the member's own posts.
+    expect(router.push).toHaveBeenCalledWith({
+      pathname: "/post/[id]",
+      params: { id: "c" },
+    });
+    await tap("profile-tab-posts");
+    expect(grid()).toEqual(["mine"]);
+    // It stays loaded, so coming back shows it at once.
+    expect(savedArgs.at(-1)).toEqual({});
+  });
+
+  test("is not on anyone else's profile, and nothing is asked for", async () => {
+    shown = { ...ana, id: "other", own: false };
+    await open(<ProfileScreen />);
+    expect(all("profile-tab-")).toHaveLength(2);
+    expect(savedArgs.every((args) => args === "skip")).toBe(true);
+  });
+
+  test("is hidden while the backend doesn't know saved posts", async () => {
+    me = { ...ana, sharesPosts: undefined };
+    await open(<AccountScreen />);
+    expect(find("profile-tab-saved")).toBe(null);
+    expect(savedArgs.every((args) => args === "skip")).toBe(true);
+  });
+
+  test("loads, then says when there are none", async () => {
+    saved.status = "LoadingFirstPage";
+    await open(<AccountScreen />);
+    await tap("profile-tab-saved");
+    expect(all("no-")).toEqual([]);
+    saved = { ...saved, status: "Exhausted" };
+    await open(<AccountScreen />);
+    expect(find("no-saved")!.textContent).toBe("No saved posts yet");
+    // One saved on another phone turns up by itself.
+    saved = { ...saved, results: [{ id: "new", caption: "" }] };
+    await open(<AccountScreen />);
+    expect(find("no-saved")).toBe(null);
+    expect(grid()).toEqual(["new"]);
+  });
+
+  test("keeps looking past posts that were deleted", async () => {
+    saved.status = "CanLoadMore";
+    await open(<AccountScreen />);
+    expect(saved.loadMore).not.toHaveBeenCalled();
+    await tap("profile-tab-saved");
+    // The first page came back empty, which isn't the same as none saved.
+    expect(saved.loadMore).toHaveBeenCalledWith(30);
+    expect(find("no-saved")).toBe(null);
+  });
+
+  test("loads more at the end of the grid", async () => {
+    saved.results = Array.from({ length: 30 }, (_, i) => ({
+      id: `s${i}`,
+      caption: "",
+    }));
+    saved.status = "CanLoadMore";
+    await open(<AccountScreen />);
+    await tap("profile-tab-saved");
+    expect(saved.loadMore).not.toHaveBeenCalled();
+    await act(async () =>
+      document
+        .querySelector("[data-kind=scroll]")!
+        .dispatchEvent(new Event("scroll")),
+    );
+    expect(saved.loadMore).toHaveBeenCalledTimes(1);
   });
 });
 

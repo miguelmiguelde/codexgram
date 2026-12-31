@@ -3,6 +3,8 @@ import type { Person } from "@/feed/profiles";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ChatPhoto, type BubblePhoto } from "./ChatPhoto";
 import { photoGap, photoRows } from "./photo-rows";
+import { SharedPostCard } from "./SharedPost";
+import type { SharedPost } from "./shared-post";
 import { clock } from "./time";
 
 export type BubbleMessage = {
@@ -11,6 +13,8 @@ export type BubbleMessage = {
   /** With photos this is the caption, which may be empty. */
   text: string;
   photos: readonly BubblePhoto[];
+  /** On its own, without a text. Null when it isn't available any more. */
+  post?: SharedPost | null;
   createdAt: number;
   sending?: boolean;
   /** Offers to retry or delete a message that wasn't sent. */
@@ -18,6 +22,7 @@ export type BubbleMessage = {
   /** Offered until the photos are ready and their message is being delivered. */
   onCancelUpload?: () => void;
   onOpenPhoto?: (position: number) => void;
+  onOpenPost?: () => void;
   /** How many of the photos were saved to the gallery, while that's going on. */
   saving?: { done: number; total: number };
   /** Offers to delete a delivered message, or the photo that was held. */
@@ -34,7 +39,7 @@ type Props = {
 
 export function Bubble({ message, sender, scale: s, day }: Props) {
   const { outgoing, text, photos, createdAt, sending, onFailed } = message;
-  const { onCancelUpload, onLongPress, saving } = message;
+  const { onCancelUpload, onLongPress, post, saving } = message;
   const several = photos.length > 1;
   const uploading = photos.some(
     ({ progress }) => progress !== undefined && progress < 1,
@@ -68,10 +73,12 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
         testID={`bubble-${message.key}`}
         onPress={onFailed}
         onLongPress={onLongPress && (() => onLongPress())}
-        // A photo is its own button, with the same label.
-        accessible={!photos.length}
+        // A photo or post is its own button, with the same label.
+        accessible={!photos.length && !post}
         accessibilityRole={onFailed ? "button" : "text"}
-        accessibilityLabel={describe()}
+        accessibilityLabel={describe(
+          post === null ? "Post unavailable" : undefined,
+        )}
         accessibilityHint={onLongPress && deleteHint}
         style={[
           styles.message,
@@ -122,6 +129,23 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
                 ))}
               </View>
             ))}
+            {post !== undefined && (
+              <SharedPostCard
+                post={post}
+                outgoing={outgoing}
+                scale={s}
+                accessibilityLabel={describe(
+                  post
+                    ? [`Post by ${post.author.username}`, post.caption]
+                        .filter(Boolean)
+                        .join(", ")
+                    : undefined,
+                )}
+                accessibilityHint={onLongPress && deleteHint}
+                onPress={onFailed ?? message.onOpenPost}
+                onLongPress={onLongPress && (() => onLongPress())}
+              />
+            )}
             {!!text && (
               <Text
                 style={{

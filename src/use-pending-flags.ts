@@ -4,10 +4,12 @@ import { showError } from "./show-error";
 /**
  * Shows an on/off choice immediately while it saves. Once the request settles
  * the server value takes over again, which also undoes a failed change.
+ * `onSaved` hears of a change that worked, unless a newer tap has replaced it.
  */
 export function usePendingFlags(
   errorTitle: string,
   send: (id: string, value: boolean) => Promise<unknown>,
+  onSaved?: (value: boolean) => void,
 ) {
   const [pending, setPending] = useState<ReadonlyMap<string, boolean>>(
     new Map(),
@@ -29,6 +31,7 @@ export function usePendingFlags(
     setPending((current) => new Map(current).set(id, value));
     try {
       await send(id, value);
+      if (latest.current.get(id) === turn) onSaved?.(value);
     } catch (error) {
       // It didn't happen, so the next tap goes by what the server has.
       if (wanted.current.get(id) === request) wanted.current.delete(id);

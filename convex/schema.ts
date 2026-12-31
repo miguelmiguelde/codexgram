@@ -152,6 +152,18 @@ export default defineSchema({
     profileId: v.id("profiles"),
   }).index("by_post_and_profile", ["postId", "profileId"]),
 
+  /**
+   * Posts a member keeps for later, which only they can see. Separate from
+   * `posts` for the same reason as the upload tables above.
+   */
+  savedPosts: defineTable({
+    profileId: v.id("profiles"),
+    postId: v.id("posts"),
+  })
+    .index("by_profile", ["profileId"])
+    .index("by_profile_and_post", ["profileId", "postId"])
+    .index("by_post", ["postId"]),
+
   comments: defineTable({
     postId: v.id("posts"),
     authorId: v.id("profiles"),
@@ -206,7 +218,7 @@ export default defineSchema({
     .index("by_media", ["mediaId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),
 
-  // The next seven are separate from `messages` for the same reason as the upload
+  // The next eight are separate from `messages` for the same reason as the upload
   // tables above.
 
   /**
@@ -220,6 +232,15 @@ export default defineSchema({
   })
     .index("by_message", ["messageId", "position"])
     .index("by_media", ["mediaId"]),
+
+  /**
+   * The post a message shares. Only a reference: what it shows is read from the
+   * post each time, so nothing of it stays once that's deleted.
+   */
+  sharedPosts: defineTable({
+    messageId: v.id("messages"),
+    postId: v.id("posts"),
+  }).index("by_message", ["messageId"]),
 
   /** Single photos one member deleted for themselves. The other sees them. */
   hiddenPhotos: defineTable({

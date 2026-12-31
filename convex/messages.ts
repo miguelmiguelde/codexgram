@@ -20,10 +20,15 @@ import { deliveryUrl } from "./model/cloudinary";
 import { limit } from "./model/limits";
 import { maxPhotos } from "./model/photos";
 import { getViewer, requireViewer } from "./model/viewer";
-import { profileView, viewsFor } from "./model/views";
+import { profileView, sharedPostView, viewsFor } from "./model/views";
 import { presence } from "./presence";
 
 const maxLength = 2000;
+/**
+ * The text of a message that shares a post, which goes in `sharedPosts`. It's
+ * for the inbox, and for apps and backends that don't know that table.
+ */
+const sharedText = "Shared a post";
 // How many messages one step goes through. Convex reads at most 16 MB at a time,
 // and a message can take 6 KB. Deleting one can take a step for each member.
 const batch = 500;
@@ -104,6 +109,13 @@ const isBatch = async (ctx: QueryCtx, message: Doc<"messages">) =>
   (await photosOf(ctx, message)).length > 1 ||
   // Down to one. A message that was sent with one has none left after an edit.
   (await findEdit(ctx, message._id)) !== null;
+
+/** The post a message shares, whether or not it's still there. */
+const findShared = (ctx: QueryCtx, messageId: Id<"messages">) =>
+  ctx.db
+    .query("sharedPosts")
+    .withIndex("by_message", (q) => q.eq("messageId", messageId))
+    .unique();
 
 /** Which photos of a message a member deleted for themselves. */
 async function hiddenPhotosOf(
@@ -406,10 +418,11 @@ export const continuePreview = internalMutation({
 
 /** Tells apart two messages sent with the same client ID, without the text. */
 async function digestOf(
-  { messageId, text, mediaIds }: {
+  { messageId, text, mediaIds, postId }: {
     messageId: Id<"messages">;
     text: string;
     mediaIds: Id<"media">[];
+    postId?: Id<"posts">;
   },
 ) {
   // Written like this for up to one photo since before there could be more.
@@ -417,7 +430,9 @@ async function digestOf(
   const bytes = await crypto.subtle.digest(
     "SHA-256",
     // The ID keeps equal messages from having equal digests.
-    new TextEncoder().encode(JSON.stringify([messageId, photos, text])),
+    new TextEncoder().encode(
+      JSON.stringify([messageId, photos, text, ...(postId ? [postId] : [])]),
+    ),
   );
   return Array.from(new Uint8Array(bytes), (byte) =>
     byte.toString(16).padStart(2, "0"),
@@ -431,7 +446,8 @@ async function sentDigestOf(ctx: QueryCtx, message: Doc<"messages">) {
   if (edit) return edit.digest;
   const photos = await photosOf(ctx, message);
   const mediaIds = photos.map(({ mediaId }) => mediaId);
-  return await digestOf({ messageId, text, mediaIds });
+  const postId = (await findShared(ctx, messageId))?.postId;
+  return await digestOf({ messageId, text, mediaIds, postId });
 }
 
 const inboxRow = v.object({
@@ -594,6 +610,8 @@ const messageRow = v.object({
   batch: v.boolean(),
   // The first one, for phones that only know about one.
   photo: v.optional(v.object({ ratio: v.number() })),
+  // Only when the message shares a post. Null once that isn't available.
+  post: v.optional(v.union(sharedPostView, v.null())),
   createdAt: v.number(),
   // Only on the viewer's own messages.
   clientId: v.optional(v.string()),
@@ -606,6 +624,7 @@ async function rowsFor(
   page: Doc<"messages">[],
 ) {
   const hidden = await hiddenAmong(ctx, side, page);
+  const { sharedPost } = viewsFor(ctx, side.profileId);
   const rows = await Promise.all(
     page.map(async (row) => {
       if (hidden.has(row._id)) return null;
@@ -620,6 +639,7 @@ async function rowsFor(
           },
         ),
       );
+      const shared = row.mediaId ? null : await findShared(ctx, row._id);
       return {
         id: row._id,
         outgoing,
@@ -627,6 +647,7 @@ async function rowsFor(
         photos,
         batch: visible.length > 0 && (await isBatch(ctx, row)),
         photo: photos[0] && { ratio: photos[0].ratio },
+        post: shared ? await sharedPost(shared.postId) : undefined,
         createdAt: row._creationTime,
         clientId: outgoing ? row.clientId : undefined,
       };
@@ -761,24 +782,28 @@ export const send = mutation({
     mediaIds: v.optional(v.array(v.id("media"))),
     // From phones that only know about one photo.
     mediaId: v.optional(v.id("media")),
+    // Shares a post, on its own: without a text or photos.
+    postId: v.optional(v.id("posts")),
     // Chosen by the phone, so a retried send can't arrive twice.
     clientId: v.string(),
   },
   returns: v.id("messages"),
-  handler: async (ctx, { to, clientId, mediaId, ...args }) => {
+  handler: async (ctx, { to, clientId, mediaId, postId, ...args }) => {
     const viewer = await requireViewer(ctx);
     const mediaIds = args.mediaIds ?? (mediaId ? [mediaId] : []);
     if (mediaIds.length > maxPhotos)
       throw new ConvexError(`You can send up to ${maxPhotos} photos at a time.`);
     if (new Set(mediaIds).size < mediaIds.length)
       throw new ConvexError("That photo can’t be used.");
+    if (postId && (args.text.trim() || mediaIds.length))
+      throw new ConvexError("Posts are shared in a message of their own.");
     const delivered = await ctx.db
       .query("messages")
       .withIndex("by_sender_and_client", (q) =>
         q.eq("senderId", viewer._id).eq("clientId", clientId),
       )
       .unique();
-    const text = args.text.trim();
+    const text = postId ? sharedText : args.text.trim();
     if (delivered) {
       // Reporting success for a different message would silently lose it.
       const side = await findSide(ctx, viewer._id, to);
@@ -786,7 +811,7 @@ export const send = mutation({
       if (
         delivered.conversationId !== side?.conversationId ||
         (await sentDigestOf(ctx, delivered)) !==
-          (await digestOf({ messageId, text, mediaIds }))
+          (await digestOf({ messageId, text, mediaIds, postId }))
       )
         throw new ConvexError("This message was already sent differently.");
       return delivered._id;
@@ -802,9 +827,10 @@ export const send = mutation({
       const side = await findSide(ctx, viewer._id, to);
       const { messageId, digest } = deleted;
       const same = digest
-        ? digest === (await digestOf({ messageId, text, mediaIds }))
+        ? digest === (await digestOf({ messageId, text, mediaIds, postId }))
         : // From before digests, and before there could be several photos. Its
           // own photo went with it, so one that's still there is another.
+          !postId &&
           mediaIds.length < 2 &&
           !(mediaIds[0] && (await ctx.db.get("media", mediaIds[0])));
       if (deleted.conversationId !== side?.conversationId || !same)
@@ -819,6 +845,8 @@ export const send = mutation({
       throw new ConvexError(
         "You can message each other once you both follow each other.",
       );
+    if (postId && !(await ctx.db.get("posts", postId)))
+      throw new ConvexError("This post is no longer available.");
     await limit(ctx, "message", viewer._id);
     const chosen = await Promise.all(
       mediaIds.map((id) => ctx.db.get("media", id)),
@@ -855,6 +883,8 @@ export const send = mutation({
       mediaId: mediaIds.at(0),
       clientId,
     });
+    if (postId)
+      await ctx.db.insert("sharedPosts", { messageId: lastMessageId, postId });
     for (const [position, id] of mediaIds.entries())
       if (position)
         await ctx.db.insert("messagePhotos", {
@@ -1037,6 +1067,8 @@ async function erase(ctx: MutationCtx, message: Doc<"messages">) {
     .withIndex("by_message", (q) => q.eq("messageId", messageId))
     .collect();
   for (const { _id } of others) await ctx.db.delete("messagePhotos", _id);
+  const shared = await findShared(ctx, messageId);
+  if (shared) await ctx.db.delete("sharedPosts", shared._id);
   await ctx.db.delete("messages", messageId);
   await ctx.db.insert("deletedMessages", {
     messageId,

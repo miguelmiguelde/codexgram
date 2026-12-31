@@ -49,6 +49,8 @@ const ownView = v.object({
   ...detailedView.fields,
   // Tells the app that `update` can be given only what was changed.
   savesChanges: v.literal(true),
+  // And that it knows `saves`, and posts in messages.
+  sharesPosts: v.literal(true),
 });
 
 const findInterests = (ctx: QueryCtx, profileId: Id<"profiles">) =>
@@ -179,7 +181,13 @@ export const me = query({
   handler: async (ctx) => {
     const viewer = await getViewer(ctx);
     const profile = viewer && (await detailed(ctx, viewer, viewer._id));
-    return profile && { ...profile, savesChanges: true as const };
+    return (
+      profile && {
+        ...profile,
+        savesChanges: true as const,
+        sharesPosts: true as const,
+      }
+    );
   },
 });
 

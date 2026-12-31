@@ -22,12 +22,14 @@ import type * as model_follows from "../model/follows.js";
 import type * as model_interests from "../model/interests.js";
 import type * as model_limits from "../model/limits.js";
 import type * as model_photos from "../model/photos.js";
+import type * as model_saves from "../model/saves.js";
 import type * as model_search from "../model/search.js";
 import type * as model_viewer from "../model/viewer.js";
 import type * as model_views from "../model/views.js";
 import type * as posts from "../posts.js";
 import type * as presence from "../presence.js";
 import type * as profiles from "../profiles.js";
+import type * as saves from "../saves.js";
 
 import type {
   ApiFromModules,
@@ -50,12 +52,14 @@ declare const fullApi: ApiFromModules<{
   "model/interests": typeof model_interests;
   "model/limits": typeof model_limits;
   "model/photos": typeof model_photos;
+  "model/saves": typeof model_saves;
   "model/search": typeof model_search;
   "model/viewer": typeof model_viewer;
   "model/views": typeof model_views;
   posts: typeof posts;
   presence: typeof presence;
   profiles: typeof profiles;
+  saves: typeof saves;
 }>;
 
 /**

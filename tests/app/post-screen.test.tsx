@@ -38,6 +38,7 @@ const written = (author: Partial<Post["author"]> = {}): Post => ({
   createdAt: Date.now(),
   likes: 2,
   liked: false,
+  saved: false,
   comments: 3,
 });
 
@@ -84,6 +85,10 @@ vi.mock("@/feed/FeedSession", () => ({
 vi.mock("@/feed/ProfilePager", () => ({ ProfilePager: () => null }));
 vi.mock("@/feed/ProfileRow", () => ({ Avatar: () => null }));
 vi.mock("@/feed/PostPhoto", () => ({ PostPhoto: () => null }));
+vi.mock("@/feed/PostButtons", () => ({
+  SaveButton: () => null,
+  ShareButton: () => null,
+}));
 vi.mock("@/feed/LikeButton", () => ({ LikeButton: () => null }));
 vi.mock("@/feed/CommentComposer", () => ({ CommentComposer: () => null }));
 vi.mock("@/feed/CommentRow", () => ({

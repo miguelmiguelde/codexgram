@@ -1,3 +1,4 @@
+import { SaveButton, ShareButton } from "@/feed/PostButtons";
 import { PostPhoto } from "@/feed/PostPhoto";
 import { showError } from "@/show-error";
 import type { Post } from "@/feed/posts";
@@ -10,6 +11,7 @@ import { useFeedSession } from "@/feed/FeedSession";
 import { ProfilePager } from "@/feed/ProfilePager";
 import { routeId } from "@/route-id";
 import { FollowButton } from "@/feed/Follows";
+import { useActionRow } from "@/feed/action-row";
 import { LikeButton } from "@/feed/LikeButton";
 import { Avatar } from "@/feed/ProfileRow";
 import { openProfile } from "@/feed/open-profile";
@@ -311,9 +313,18 @@ function PostActions({
   onComments: () => void;
 }) {
   const { comments } = post;
+  const { gap, label, text } = useActionRow((window) => ({
+    width: window - 34,
+    // Four icons, and the gap before each count.
+    fixed: 27 + 3 * 26 + 2 * 8,
+    gap: 26,
+    smallestGap: 14,
+    fontSize: 17,
+    counts: [post.likes, comments],
+  }));
   return (
-    <View style={styles.actions}>
-      <LikeButton post={post} />
+    <View style={[styles.actions, { gap }]}>
+      <LikeButton post={post} count={{ label, text }} />
       <Pressable
         testID="detail-comments"
         accessibilityLabel="Comments"
@@ -329,8 +340,12 @@ function PostActions({
           source={require("../../../assets/images/home/comment.png")}
           style={{ width: 26, height: 24 }}
         />
-        <Text style={styles.actionCount}>{comments}</Text>
+        <Text {...text} style={[styles.actionCount, text.style]}>
+          {label(comments)}
+        </Text>
       </Pressable>
+      <ShareButton detail post={post} size={26} />
+      <SaveButton detail post={post} size={26} />
     </View>
   );
 }
@@ -366,7 +381,6 @@ const styles = StyleSheet.create({
   actions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 26,
     paddingHorizontal: 7,
     height: 50,
   },
@@ -375,10 +389,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
     minHeight: 44,
+    flexShrink: 1,
   },
   actionCount: {
     fontWeight: "700",
-    fontSize: 17,
     color: "#15141e",
     fontVariant: ["tabular-nums"],
   },

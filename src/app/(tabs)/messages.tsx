@@ -2,6 +2,7 @@ import { blue } from "@/chat/colors";
 import { openChat } from "@/chat/open-chat";
 import { daysBetween, inboxTime } from "@/chat/time";
 import { Avatar } from "@/feed/ProfileRow";
+import { UnsentShares } from "@/share/UnsentShares";
 import { useLoadOnDemand } from "@/use-load-until";
 import { useNow } from "@/feed/time-ago";
 import { usePaginatedQuery } from "convex/react";
@@ -141,6 +142,9 @@ export default function Messages() {
           paddingBottom: 100,
         }}
         renderItem={({ item }) => <Row row={item} now={now} scale={s} />}
+        ListHeaderComponent={
+          filter === "Groups" ? undefined : <UnsentShares scale={s} />
+        }
         ListEmptyComponent={
           complete ? (
             <Text style={styles.empty}>{empty[filter]}</Text>

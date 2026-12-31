@@ -657,7 +657,7 @@ describe("long lists", () => {
 
     await seedPosts(others[0], 1);
     // The only match is the last post that one page may look at.
-    await seedPosts(cat.id, 349);
+    await seedPosts(cat.id, 329);
     const first = { numItems: 10, cursor: null };
     expect(await load(first)).toEqual(["followed"]);
     expect(load.requests).toBe(1);
@@ -666,7 +666,7 @@ describe("long lists", () => {
     const { continueCursor } = await ana.as.query(api.posts.feed, {
       paginationOpts: first,
     });
-    for (const more of [350, 700]) {
+    for (const more of [330, 660]) {
       await seedPosts(cat.id, more);
       load.requests = 0;
       expect(await load({ ...first, endCursor: continueCursor })).toEqual([

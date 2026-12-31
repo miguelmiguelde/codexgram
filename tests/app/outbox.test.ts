@@ -199,6 +199,7 @@ describe("photos kept on this phone", () => {
       items: [],
       sentPhotos: { client1: [photo.uri] },
       delivered: { client1: "message1" },
+      shared: new Set(),
     });
   });
 
@@ -442,8 +443,7 @@ describe("discarding a message that's being retried", () => {
     expect(queue.getState()).toEqual({
       items: [],
       sentPhotos: {},
-      delivered: {},
-    });
+      delivered: {}, shared: new Set() });
   });
 
   /** An upload that never finishes. Returns the signal it was given. */
