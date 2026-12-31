@@ -33,6 +33,9 @@ import { ProfileRow } from "@/feed/ProfileRow";
 import { openProfile } from "@/feed/open-profile";
 import { useNow } from "@/feed/time-ago";
 import { UploadRow } from "@/feed/UploadRow";
+import { useStories } from "@/stories/Stories";
+import { useClockWatch } from "@/stories/use-clock-watch";
+import { StoryUploadRow } from "@/stories/StoryUploadRow";
 import { api } from "../../../convex/_generated/api";
 
 const PlaceContext = createContext<KeepPlace | null>(null);
@@ -78,6 +81,8 @@ export default function Home() {
     hidePost,
     createPost,
   } = useFeedSession();
+  const stories = useStories();
+  useClockWatch(stories.canEnd);
   const [place] = useState(() => new KeepPlace());
   useEffect(() => () => place.touched(), [place]);
   const now = useNow();
@@ -189,9 +194,18 @@ export default function Home() {
                 <>
                   <ProfileRow
                     profiles={following}
+                    stories={stories}
                     onSelect={openProfile}
                     onEndReached={loadFollowing}
                   />
+                  {stories.uploads.map((batch) => (
+                    <StoryUploadRow
+                      key={`story-${batch.key}`}
+                      batch={batch}
+                      onRetry={() => stories.retry(batch.key)}
+                      onDiscard={(item) => stories.discard(batch.key, item)}
+                    />
+                  ))}
                   {uploads.map((upload) => (
                     <UploadRow
                       key={upload.key}

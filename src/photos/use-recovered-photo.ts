@@ -94,7 +94,8 @@ export function useRecoveredPhoto(
           pathname: "/chat/[id]",
           params: { id: purpose.to },
         });
-      else router.navigate("/account");
+      // The preview of a story opens by itself, above Home.
+      else router.navigate(purpose.kind === "story" ? "/home" : "/account");
     }
     recover.current = search;
     // One that starts while this waits isn't the one to recover.

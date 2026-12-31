@@ -122,3 +122,12 @@ test("a screen rebuilt while a photo is being chosen doesn't recover at once", a
   expect(recoverPhoto).not.toHaveBeenCalled();
   endChoice(choice);
 });
+
+test("one for a story leads Home, where its preview opens", async () => {
+  app.currentState = "active";
+  const story = { ...found, purpose: { kind: "story", userId: "u1" } };
+  recoverPhoto.mockResolvedValue(story);
+  await start();
+  expect(recovered).toBe(story);
+  expect(navigate).toHaveBeenCalledWith("/home");
+});

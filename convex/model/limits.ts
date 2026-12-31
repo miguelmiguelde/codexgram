@@ -11,10 +11,12 @@ const limiter = new RateLimiter(components.rateLimiter, {
   like: { kind: "token bucket", rate: 60, period: MINUTE },
   commentLike: { kind: "token bucket", rate: 60, period: MINUTE },
   save: { kind: "token bucket", rate: 60, period: MINUTE },
+  // One for each story that's shown, which can be skipped through quickly.
+  storyView: { kind: "token bucket", rate: 240, period: MINUTE },
   follow: { kind: "token bucket", rate: 30, period: MINUTE },
   comment: { kind: "token bucket", rate: 20, period: MINUTE },
   message: { kind: "token bucket", rate: 60, period: MINUTE },
-  // Posts, profile pictures and chat photos share one budget per member, and
+  // Posts, stories, profile pictures and chat photos share one budget per member, and
   // everyone shares one Cloudinary account.
   upload: { kind: "token bucket", rate: 30, period: HOUR },
   allUploads: { kind: "token bucket", rate: 200, period: HOUR },
@@ -30,6 +32,7 @@ export async function limit(
     | "like"
     | "commentLike"
     | "save"
+    | "storyView"
     | "follow"
     | "comment"
     | "message"

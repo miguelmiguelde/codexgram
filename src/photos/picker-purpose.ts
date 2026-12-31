@@ -2,7 +2,7 @@ import type { ImagePickerAsset } from "expo-image-picker";
 
 /** What a photo is being chosen for, and by whom. */
 export type PickerPurpose = { userId: string } & (
-  | { kind: "post" | "avatar" }
+  | { kind: "post" | "avatar" | "story" }
   // `draft` identifies the message it's added to.
   | { kind: "chat"; to: string; draft?: string }
 );
@@ -232,7 +232,8 @@ export function parsePurpose(
     const { kind, to, draft, userId } = JSON.parse(saved);
     if (typeof userId !== "string" || userId !== (expected ?? userId))
       return null;
-    if (kind === "post" || kind === "avatar") return { kind, userId };
+    if (kind === "post" || kind === "avatar" || kind === "story")
+      return { kind, userId };
     return kind === "chat" && typeof to === "string" && to
       ? { kind, to, userId, ...(typeof draft === "string" && { draft }) }
       : null;

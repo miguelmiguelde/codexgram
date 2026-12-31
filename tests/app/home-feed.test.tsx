@@ -116,6 +116,8 @@ vi.mock("@/feed/FeedSession", () => ({
     feed: { status: "Exhausted", results: session.homePosts },
   }),
 }));
+vi.mock("@/stories/Stories", () => ({ useStories: () => ({ uploads: [] }) }));
+vi.mock("@/stories/use-clock-watch", () => ({ useClockWatch: () => {} }));
 vi.mock("@/feed/Likes", () => ({
   usePostLike: () => ({ liked: false, likes: 3, toggleLike }),
 }));

@@ -47,7 +47,7 @@ vi.mock("expo-image", () => ({
 const cached = (name: string) => `file:///cache/ImagePicker/${name}.jpg`;
 const hasPhoto = (name: string) => phone.files.has(cached(name));
 const wait = (ms = 20) => new Promise((yes) => setTimeout(yes, ms));
-const ben: PickerPurpose = {
+const ben: PickerPurpose & { kind: "chat" } = {
   kind: "chat",
   to: "cat",
   userId: "ben",

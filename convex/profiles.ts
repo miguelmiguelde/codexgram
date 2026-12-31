@@ -51,6 +51,8 @@ const ownView = v.object({
   savesChanges: v.literal(true),
   // And that it knows `saves`, and posts in messages.
   sharesPosts: v.literal(true),
+  // And that it knows `stories`.
+  hasStories: v.literal(true),
 });
 
 const findInterests = (ctx: QueryCtx, profileId: Id<"profiles">) =>
@@ -186,6 +188,7 @@ export const me = query({
         ...profile,
         savesChanges: true as const,
         sharesPosts: true as const,
+        hasStories: true as const,
       }
     );
   },

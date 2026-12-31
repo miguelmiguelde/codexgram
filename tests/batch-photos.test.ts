@@ -430,16 +430,18 @@ describe("abandoned uploads", () => {
     const id = await s.send(sent);
     const waiting = await s.uploads(1);
     const theirs = await s.ben.upload("message", s.ana.id);
+    const picture = await s.ana.upload("avatar");
     const post = await s.ana.upload("post");
+    await s.ana.as.mutation(api.posts.create, { mediaId: post, caption: "" });
     // Even if one of them weren't marked as used.
     await s.t.run((ctx) => ctx.db.patch("media", sent[2], { status: "ready" }));
-    await s.abandon(s.ana, [...sent, theirs, post]);
+    await s.abandon(s.ana, [...sent, theirs, picture, post]);
     await s.abandon(s.ben, waiting);
     await expect(
       s.t.mutation(api.media.abandon, { mediaIds: waiting }),
     ).rejects.toThrow("Sign in");
     expect(await s.rows("mediaDeletions")).toEqual([]);
-    expect(await s.rows("media")).toHaveLength(6);
+    expect(await s.rows("media")).toHaveLength(7);
     for (const i of [0, 1, 2])
       expect(await s.open(s.ben, `${id}/full/${i}`)).toBe(200);
   });

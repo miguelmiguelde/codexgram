@@ -1,8 +1,9 @@
+import { Icon } from "@/Icon";
 import { MemberPhoto } from "@/photos/MemberPhoto";
 import { LinearGradient } from "expo-linear-gradient";
-import { SymbolView } from "expo-symbols";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import type { StripStories } from "@/stories/Stories";
 import type { Person, Profile } from "./profiles";
 
 const rings = [
@@ -22,6 +23,8 @@ export function Avatar({ profile, size }: { profile: Person; size: number }) {
     return (
       <View style={[shape, styles.initial]}>
         <Text
+          // It's part of the picture, whose size is fixed.
+          allowFontScaling={false}
           style={{ color: "#5954ff", fontSize: size * 0.42, fontWeight: "700" }}
         >
           {profile.username[0].toUpperCase()}
@@ -41,66 +44,153 @@ export function Avatar({ profile, size }: { profile: Person; size: number }) {
 
 type Props = {
   profiles: readonly Profile[];
+  stories: StripStories;
   onSelect: (profile: Profile) => void;
   onEndReached: () => void;
 };
 
-export function ProfileRow({ profiles, onSelect, onEndReached }: Props) {
+/** Stories of followed members first, then everyone else the member follows. */
+export function ProfileRow({
+  profiles,
+  stories,
+  onSelect,
+  onEndReached,
+}: Props) {
+  const { people, open } = stories;
+  const withStories = new Set(people.map(({ profile }) => profile.id));
+  const rest = profiles.filter(({ id }) => !withStories.has(id));
   return (
     <FlatList
       horizontal
       testID="following-row"
-      data={profiles}
+      data={[...people, ...rest.map((profile) => ({ profile, unseen: null }))]}
       onEndReached={onEndReached}
-      keyExtractor={(profile) => profile.id}
+      keyExtractor={({ profile }) => profile.id}
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={styles.content}
       style={styles.row}
-      ListHeaderComponent={
-        <View
-          style={styles.item}
-          accessible
-          accessibilityRole="button"
-          accessibilityState={{ disabled: true }}
-          accessibilityLabel="Your story"
-        >
-          <View style={styles.storyCircle}>
-            <SymbolView
-              name={{ ios: "plus", android: "add", web: "add" }}
-              size={25}
-              weight="semibold"
-              tintColor="#3479c9"
-            />
-          </View>
-          <Text style={[styles.name, styles.storyLabel]} numberOfLines={1}>
-            Your story
-          </Text>
-        </View>
-      }
-      renderItem={({ item, index }) => (
+      ListHeaderComponent={<YourStory stories={stories} />}
+      renderItem={({ item: { profile, unseen }, index }) => (
         <Pressable
-          testID={`profile-${item.id}`}
+          testID={`profile-${profile.id}`}
           accessibilityRole="button"
-          accessibilityLabel={`View ${item.username}’s profile`}
-          onPress={() => onSelect(item)}
+          accessibilityLabel={
+            unseen === null
+              ? `View ${profile.username}’s profile`
+              : `${profile.username}’s story, ${unseen ? "new" : "already seen"}`
+          }
+          onPress={() =>
+            unseen === null ? onSelect(profile) : open(profile.id)
+          }
           style={({ pressed }) => [styles.item, pressed && { opacity: 0.7 }]}
         >
-          <LinearGradient
-            colors={rings[index % rings.length]}
-            start={{ x: 1, y: 0 }}
-            end={{ x: 0, y: 1 }}
-            style={styles.ring}
+          <Ring
+            colors={
+              unseen === null
+                ? none
+                : unseen
+                  ? rings[index % rings.length]
+                  : seen
+            }
           >
-            <View style={styles.inset}>
-              <Avatar profile={item} size={52} />
-            </View>
-          </LinearGradient>
-          <Text style={styles.name} numberOfLines={1}>
-            {item.username}
+            <Avatar profile={profile} size={52} />
+          </Ring>
+          <Text
+            style={styles.name}
+            numberOfLines={1}
+            maxFontSizeMultiplier={largest}
+          >
+            {profile.username}
           </Text>
         </Pressable>
       )}
     />
+  );
+}
+
+/** Opens the member's own stories, with a button to add another. */
+function YourStory({ stories }: { stories: StripStories }) {
+  const { isSupported, own, viewer, open, add } = stories;
+  if (!viewer.id || !own)
+    return (
+      <Pressable
+        testID="add-story"
+        style={({ pressed }) => [styles.item, pressed && { opacity: 0.7 }]}
+        accessibilityRole="button"
+        accessibilityState={{ disabled: !isSupported }}
+        accessibilityLabel="Your story, add a photo"
+        disabled={!isSupported}
+        onPress={add}
+      >
+        <View style={styles.storyCircle}>
+          <Icon name="plus" size={25} color="#3479c9" />
+        </View>
+        <Text
+          style={[styles.name, styles.storyLabel]}
+          numberOfLines={1}
+          maxFontSizeMultiplier={largest}
+        >
+          Your story
+        </Text>
+      </Pressable>
+    );
+  const { id } = viewer;
+  return (
+    <View style={styles.wide}>
+      <Pressable
+        testID="own-story"
+        accessibilityRole="button"
+        accessibilityLabel={`Your story, ${own} ${own === 1 ? "photo" : "photos"}`}
+        onPress={() => open(id)}
+        style={({ pressed }) => [styles.own, pressed && { opacity: 0.7 }]}
+      >
+        <Ring colors={rings[0]}>
+          <Avatar profile={viewer} size={52} />
+        </Ring>
+        <Text
+          style={styles.name}
+          numberOfLines={1}
+          maxFontSizeMultiplier={largest}
+        >
+          Your story
+        </Text>
+      </Pressable>
+      <Pressable
+        testID="add-story"
+        accessibilityRole="button"
+        accessibilityLabel="Add to your story"
+        onPress={add}
+        style={styles.add}
+      >
+        <View style={styles.badge}>
+          <Icon name="plus" size={14} color="white" />
+        </View>
+      </Pressable>
+    </View>
+  );
+}
+
+// Names have little room below the pictures. Larger, only a letter would fit.
+const largest = 1.5;
+const none = ["transparent", "transparent"] as const;
+const seen = ["#c9cbd6", "#c9cbd6"] as const;
+
+function Ring({
+  colors,
+  children,
+}: {
+  colors: readonly [string, string, ...string[]];
+  children: ReactNode;
+}) {
+  return (
+    <LinearGradient
+      colors={colors}
+      start={{ x: 1, y: 0 }}
+      end={{ x: 0, y: 1 }}
+      style={styles.ring}
+    >
+      <View style={styles.inset}>{children}</View>
+    </LinearGradient>
   );
 }
 
@@ -117,6 +207,28 @@ const styles = StyleSheet.create({
     marginVertical: 2,
     borderRadius: 28,
     backgroundColor: "#eaf3ff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  // With room for the button beside the picture, which opens the stories.
+  wide: { width: 80 },
+  own: { alignItems: "center", gap: 5, width: 70 },
+  // Bigger than what it shows, to be easy to hit. Not over the middle.
+  add: {
+    position: "absolute",
+    top: 32,
+    left: 44,
+    width: 36,
+    height: 44,
+    paddingTop: 7,
+  },
+  badge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    borderColor: "white",
+    backgroundColor: "#5954ff",
     alignItems: "center",
     justifyContent: "center",
   },
