@@ -11,6 +11,8 @@ const newPhone = () => ({
   camera: vi.fn(),
   /** Holds back changes to the secure store. */
   storing: undefined as ((key: string) => Promise<void> | undefined) | undefined,
+  /** Holds back what's read from it. */
+  reading: undefined as ((key: string) => Promise<void> | undefined) | undefined,
   /** Holds back what's written to a file. */
   writing: undefined as ((name: string) => Promise<void> | undefined) | undefined,
   /**
@@ -43,6 +45,7 @@ export function resetPhone() {
   phone.files.clear();
   phone.pending = null;
   phone.storing = undefined;
+  phone.reading = undefined;
   phone.writing = undefined;
   phone.pretends = undefined;
   phone.onDisk.clear();
@@ -79,6 +82,7 @@ export const secureStore = {
     phone.secure.set(key, value);
   },
   getItemAsync: async (key: string) => {
+    await phone.reading?.(key);
     attempt("read", key);
     return phone.secure.get(key) ?? null;
   },

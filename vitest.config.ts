@@ -14,6 +14,7 @@ export default defineConfig({
             CLOUDINARY_CLOUD_NAME: "demo",
             CLOUDINARY_API_KEY: "key",
             CLOUDINARY_API_SECRET: "secret",
+            CLERK_WEBHOOK_SECRET: "whsec_dGVzdCBzZWNyZXQ=",
           },
         },
       },

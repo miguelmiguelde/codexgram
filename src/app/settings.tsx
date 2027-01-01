@@ -1,6 +1,7 @@
 import { ProfileEditor } from "@/account/ProfileEditor";
 import { Alert } from "@/alert";
 import { Icon } from "@/Icon";
+import { NotificationsRow } from "@/notifications/NotificationsRow";
 import { useAuth } from "@clerk/expo";
 import { router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -92,6 +93,16 @@ export default function SettingsScreen() {
             </Text>
             <Icon name="chevron" size={18 * s} color="#7b8096" />
           </Pressable>
+          <NotificationsRow
+            scale={s}
+            color={accent}
+            disabled={busy}
+            style={[
+              styles.row,
+              { minHeight: Math.max(44, 56 * s), marginTop: 14 * s },
+            ]}
+            labelStyle={[styles.label, { fontSize: 18 * s }]}
+          />
           <Pressable
             testID="sign-out"
             accessibilityRole="button"

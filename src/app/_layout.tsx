@@ -8,6 +8,7 @@ import { FollowsProvider } from "@/feed/Follows";
 import { LikesProvider } from "@/feed/Likes";
 import { SavesProvider } from "@/feed/Saves";
 import { NoticeProvider } from "@/Notice";
+import { PushNotifications } from "@/notifications/PushNotifications";
 import { ProfileGate } from "@/ProfileGate";
 import { ConvexSession } from "@/session/ConvexSession";
 import { ShareProvider } from "@/share/Share";
@@ -111,6 +112,7 @@ function SessionRoutes() {
                   </ShareProvider>
                   <ProfileGate />
                   <OnlineStatus />
+                  <PushNotifications />
                 </OutboxProvider>
               </StoriesProvider>
             </FeedSessionProvider>

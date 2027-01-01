@@ -12,11 +12,6 @@ expo-env.d.ts
 # Native
 .kotlin/
 *.orig.*
-*.jks
-*.p8
-*.p12
-*.key
-*.mobileprovision
 
 # Metro
 .metro-health-check*
@@ -28,12 +23,29 @@ yarn-error.*
 
 # macOS
 .DS_Store
-*.pem
 
-# local env files
-.env
-.env*.local
+# env files and secrets
+.env*
 .clerk/
+.convex/
+
+# private keys, by the names that Google, Expo and others give them. Keep these files
+# outside the project anyway. The same list is in .easignore.
+# google-services.json has no private key, so it can be committed.
+*.jks
+*.keystore
+*.key
+*.mobileprovision
+*.p12
+*.p8
+*.pem
+credentials.json
+*firebase-adminsdk*.json
+*service-account*.json
+*service_account*.json
+*serviceaccount*.json
+*serviceAccount*.json
+*ServiceAccount*.json
 
 # typescript
 *.tsbuildinfo

@@ -19,4 +19,11 @@ crons.interval(
   {},
 );
 
+crons.interval(
+  "forget phones that stopped using the app",
+  { hours: 24 },
+  internal.push.forgetUnused,
+  {},
+);
+
 export default crons;

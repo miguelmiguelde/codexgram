@@ -19,6 +19,7 @@ import { areMutual } from "./model/follows";
 import { deliveryUrl } from "./model/cloudinary";
 import { limit } from "./model/limits";
 import { maxPhotos } from "./model/photos";
+import { announce } from "./model/push";
 import { getViewer, requireViewer } from "./model/viewer";
 import { profileView, sharedPostView, viewsFor } from "./model/views";
 import { presence } from "./presence";
@@ -66,7 +67,7 @@ const findMember = (
     .unique();
 
 /** Whether a member deleted the message for themselves. */
-const isHidden = async (
+export const isHidden = async (
   ctx: QueryCtx,
   messageId: Id<"messages">,
   profileId: Id<"profiles">,
@@ -188,7 +189,7 @@ const received = (
         .lte("_creationTime", through),
     );
 
-const findMark = (ctx: QueryCtx, memberId: Id<"conversationMembers">) =>
+export const findMark = (ctx: QueryCtx, memberId: Id<"conversationMembers">) =>
   ctx.db
     .query("readMarks")
     .withIndex("by_member", (q) => q.eq("memberId", memberId))
@@ -917,6 +918,8 @@ export const send = mutation({
       });
       await setMark(ctx, memberId, { readAt: 0 });
     }
+    // Part of this transaction, so it happens once, and only if this is saved.
+    await announce(ctx, lastMessageId, to);
     return lastMessageId;
   },
 });

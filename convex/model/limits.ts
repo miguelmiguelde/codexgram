@@ -16,6 +16,11 @@ const limiter = new RateLimiter(components.rateLimiter, {
   follow: { kind: "token bucket", rate: 30, period: MINUTE },
   comment: { kind: "token bucket", rate: 20, period: MINUTE },
   message: { kind: "token bucket", rate: 60, period: MINUTE },
+  // About once for each time the app is opened.
+  pushDevice: { kind: "token bucket", rate: 60, period: HOUR },
+  // Phones signing out that the server doesn't know, which needs no login. Ones
+  // it knows aren't limited.
+  unknownPhones: { kind: "token bucket", rate: 300, period: MINUTE },
   // Posts, stories, profile pictures and chat photos share one budget per member, and
   // everyone shares one Cloudinary account.
   upload: { kind: "token bucket", rate: 30, period: HOUR },
@@ -42,6 +47,7 @@ export async function limit(
     | "follow"
     | "comment"
     | "message"
+    | "pushDevice"
     | "upload"
     | "video"
     | "videoCheck"
@@ -53,11 +59,11 @@ export async function limit(
     throw new ConvexError("You’re doing that too often. Try again shortly.");
 }
 
-/** Protects the shared Cloudinary account, whoever is asking. */
+/** Protects what everyone shares, whoever is asking. */
 export async function limitEveryone(
   ctx: MutationCtx,
-  name: "allUploads" | "allVideos" | "allVerifications",
-  what: "Photos" | "Videos" = "Photos",
+  name: "allUploads" | "allVideos" | "allVerifications" | "unknownPhones",
+  what: "Photos" | "Videos" | "Phones" = "Photos",
 ) {
   const { ok } = await limiter.limit(ctx, name);
   if (!ok)

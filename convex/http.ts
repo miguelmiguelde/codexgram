@@ -1,6 +1,7 @@
 import { httpRouter } from "convex/server";
 import { internal } from "./_generated/api";
-import { httpAction, type ActionCtx } from "./_generated/server";
+import { env, httpAction, type ActionCtx } from "./_generated/server";
+import { isFromClerk } from "./model/clerk";
 
 const http = httpRouter();
 
@@ -157,6 +158,25 @@ http.route({
       ? await ctx.runQuery(internal.media.photoUrl, { mediaId, size })
       : [],
   ),
+});
+
+/**
+ * Clerk reports deleted accounts here, so their phones get no more
+ * notifications. Anything that Clerk didn't sign is refused.
+ */
+http.route({
+  path: "/clerk-webhook",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const body = await request.text();
+    if (!(await isFromClerk(request.headers, body))) return refuse(401);
+    const { type, data } = JSON.parse(body);
+    if (type === "user.deleted" && typeof data?.id === "string")
+      await ctx.runMutation(internal.push.forgetMember, {
+        tokenIdentifier: `${env.CLERK_JWT_ISSUER_DOMAIN}|${data.id}`,
+      });
+    return refuse(204);
+  }),
 });
 
 export default http;
