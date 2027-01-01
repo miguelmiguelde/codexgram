@@ -13,6 +13,8 @@ const limiter = new RateLimiter(components.rateLimiter, {
   save: { kind: "token bucket", rate: 60, period: MINUTE },
   // One for each story that's shown, which can be skipped through quickly.
   storyView: { kind: "token bucket", rate: 240, period: MINUTE },
+  storyLike: { kind: "token bucket", rate: 60, period: MINUTE },
+  reaction: { kind: "token bucket", rate: 60, period: MINUTE },
   follow: { kind: "token bucket", rate: 30, period: MINUTE },
   comment: { kind: "token bucket", rate: 20, period: MINUTE },
   message: { kind: "token bucket", rate: 60, period: MINUTE },
@@ -44,6 +46,8 @@ export async function limit(
     | "commentLike"
     | "save"
     | "storyView"
+    | "storyLike"
+    | "reaction"
     | "follow"
     | "comment"
     | "message"

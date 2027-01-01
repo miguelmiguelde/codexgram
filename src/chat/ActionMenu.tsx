@@ -9,9 +9,12 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { ReactionChoice } from "./reactions";
 
 export type Menu = {
   title: string;
+  /** Shown above the actions, next to each other. */
+  reactions?: ReactionChoice[];
   actions: {
     testID: string;
     label: string;
@@ -79,6 +82,31 @@ export function ActionMenu({
             {shown?.title}
           </Text>
           <ScrollView style={styles.actions} bounces={false}>
+            {!!shown?.reactions?.length && (
+              <View style={styles.reactions}>
+                {shown.reactions.map(
+                  ({ testID, emoji, label, isSelected, onPress }) => (
+                    <Pressable
+                      key={testID}
+                      testID={testID}
+                      accessibilityRole="button"
+                      accessibilityLabel={label}
+                      accessibilityState={{ selected: isSelected }}
+                      onPress={() => close(onPress)}
+                      style={({ pressed }) => [
+                        styles.reaction,
+                        isSelected && styles.selected,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text maxFontSizeMultiplier={1.2} style={styles.emoji}>
+                        {emoji}
+                      </Text>
+                    </Pressable>
+                  ),
+                )}
+              </View>
+            )}
             {shown?.actions.map(({ testID, label, destructive, onPress }) => (
               <Row
                 key={testID}
@@ -142,6 +170,25 @@ const styles = StyleSheet.create({
     color: "#101014",
   },
   actions: { flexGrow: 0 },
+  // Seven fit next to each other on the narrowest phones, and stay together on a
+  // wide screen.
+  reactions: {
+    width: "100%",
+    maxWidth: 474,
+    flexDirection: "row",
+    paddingHorizontal: 6,
+    paddingBottom: 8,
+  },
+  reaction: {
+    flex: 1,
+    maxWidth: 66,
+    height: 52,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 26,
+  },
+  selected: { backgroundColor: "#dddcff" },
+  emoji: { fontSize: 29 },
   row: { minHeight: 52, justifyContent: "center", paddingHorizontal: 20 },
   pressed: { backgroundColor: "#f3f3f6" },
   label: { fontSize: 17, fontWeight: "600" },

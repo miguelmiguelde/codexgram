@@ -43,6 +43,18 @@ export const findStoryView = (
     )
     .unique();
 
+export const findStoryLike = (
+  ctx: QueryCtx,
+  storyId: Id<"stories">,
+  profileId: Id<"profiles">,
+) =>
+  ctx.db
+    .query("storyLikes")
+    .withIndex("by_story_and_profile", (q) =>
+      q.eq("storyId", storyId).eq("profileId", profileId),
+    )
+    .unique();
+
 export const findViewCount = (ctx: QueryCtx, storyId: Id<"stories">) =>
   ctx.db
     .query("storyViewCounts")

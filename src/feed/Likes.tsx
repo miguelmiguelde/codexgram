@@ -11,21 +11,27 @@ export type LikeableComment = Pick<Comment, "id" | "likes" | "liked">;
 type Flags = ReturnType<typeof usePendingFlags>;
 
 const problem = "Couldn’t update your like";
-const LikesContext = createContext<{ posts: Flags; comments: Flags } | null>(
-  null,
-);
+const LikesContext = createContext<{
+  posts: Flags;
+  comments: Flags;
+  stories: Flags;
+} | null>(null);
 
 export function LikesProvider({ children }: { children: ReactNode }) {
   const savePost = useMutation(api.likes.set);
   const saveComment = useMutation(api.likes.setForComment);
+  const saveStory = useMutation(api.stories.setLike);
   const posts = usePendingFlags(problem, (id, liked) =>
     savePost({ postId: id as Id<"posts">, liked }),
   );
   const comments = usePendingFlags(problem, (id, liked) =>
     saveComment({ commentId: id as Id<"comments">, liked }),
   );
+  const stories = usePendingFlags(problem, (id, liked) =>
+    saveStory({ id: id as Id<"stories">, liked }),
+  );
   return (
-    <LikesContext.Provider value={{ posts, comments }}>
+    <LikesContext.Provider value={{ posts, comments, stories }}>
       {children}
     </LikesContext.Provider>
   );
@@ -60,4 +66,13 @@ export function usePostLike(post: Likeable) {
 
 export function useCommentLike(comment: LikeableComment) {
   return likeState(useLikes().comments, comment);
+}
+
+/** Nobody but its owner learns how many like a story, so there's no count. */
+export function useStoryLike({ id, liked }: { id: string; liked: boolean }) {
+  const { stories } = useLikes();
+  return {
+    liked: stories.pending.get(id) ?? liked,
+    toggleLike: () => stories.toggle(id, liked),
+  };
 }

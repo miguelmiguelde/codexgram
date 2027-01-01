@@ -23,6 +23,8 @@ const deliver = vi.fn();
 const alert = vi.fn();
 const remove = vi.fn();
 const removePhoto = vi.fn();
+const react = vi.fn();
+const unreact = vi.fn();
 const navigate = vi.fn();
 const abandon = vi.fn();
 /** What the gallery returns. */
@@ -40,6 +42,8 @@ vi.mock("convex/react", async (original) => ({
     ({
       "messages:remove": remove,
       "messages:removePhoto": removePhoto,
+      "messages:react": react,
+      "messages:unreact": unreact,
       "media:abandon": abandon,
     })[
       getFunctionName(mutation)
@@ -193,6 +197,8 @@ beforeEach(async () => {
   phoneOs.OS = "ios";
   remove.mockReset().mockResolvedValue(null);
   removePhoto.mockReset().mockResolvedValue(null);
+  react.mockReset().mockResolvedValue(null);
+  unreact.mockReset().mockResolvedValue(null);
   navigate.mockReset();
   abandon.mockReset().mockResolvedValue(null);
   pick.mockReset().mockResolvedValue([chosen]);
@@ -1039,5 +1045,364 @@ describe("a shared post", () => {
       await tap("shared-post-post1");
       expect(options()).toContain("Try again");
     });
+  });
+});
+
+describe.each(["ios", "android"])("reacting to a message on %s", (os) => {
+  const none = { mine: null, theirs: null };
+  const text = {
+    id: "m1",
+    outgoing: false,
+    text: "hi",
+    createdAt: 1,
+    photos: [],
+    reactions: none,
+  };
+  const post = { id: "post1", author: { username: "cat" }, photo: "/p", caption: "" };
+  const pill = (key = "m1") => find(`reactions-${key}`);
+  /** The choices by name, with the current one marked. */
+  const choices = () =>
+    [...document.querySelectorAll('[data-testid="modal"] [data-testid^="react-"]')].map(
+      (one) =>
+        one.textContent + (one.getAttribute("aria-selected") === "true" ? "*" : ""),
+    );
+  async function choose(testID: string) {
+    await tap(testID);
+    if (find("modal-gone")) await tap("modal-gone");
+  }
+  const options = () => buttons().map(({ text }) => text);
+  const all = ["❤️", "👍", "👎", "😂", "😮", "😢", "😡"];
+  const hint = (testID = "bubble-m1") =>
+    find(testID)!.getAttribute("aria-description");
+  /** With a reaction of mine, and maybe one of theirs. */
+  const reacted = (mine: string | null, theirs: string | null = null) => ({
+    ...text,
+    reactions: { mine, theirs },
+  });
+  beforeEach(() => void (phoneOs.OS = os));
+
+  test.each([
+    ["a text", {}, "bubble-m1"],
+    ["a photo", { text: "", photos: grid(0) }, "chat-photo-m1"],
+    ["one of several photos", { photos: grid(0, 1) }, "chat-photo-m1-1"],
+    ["a shared post", { text: "Shared a post", post }, "shared-post-post1"],
+    [
+      "a shared video",
+      { text: "Shared a post", post: { ...post, video: { path: "/v", duration: 3 } } },
+      "shared-post-post1",
+    ],
+    ["a post that's gone", { text: "Shared a post", post: null }, "bubble-m1"],
+    ["my own", { outgoing: true, clientId: "k1" }, "bubble-k1"],
+  ])("%s offers all seven when it's held", async (_, extra, held) => {
+    await receive([{ ...text, ...extra }]);
+    await hold(held);
+    expect(choices()).toEqual(all);
+    expect(alert).not.toHaveBeenCalled();
+    await choose("react-thumbs-up");
+    expect(react.mock.calls).toEqual([[{ id: "m1", emoji: "👍" }]]);
+    expect(find("modal")).toBe(null);
+  });
+
+  test("shows it at once, and the current one can be changed or taken back", async () => {
+    react.mockReturnValue(new Promise(() => {}));
+    unreact.mockReturnValue(new Promise(() => {}));
+    await receive([text]);
+    expect(pill()).toBe(null);
+    await hold("bubble-m1");
+    await choose("react-heart");
+    expect(pill()!.textContent).toBe("❤️");
+    await hold("bubble-m1");
+    expect(choices()[0]).toBe("❤️*");
+    await choose("react-sad");
+    expect(pill()!.textContent).toBe("😢");
+    await hold("bubble-m1");
+    expect(find("react-sad")!.getAttribute("aria-label")).toBe("Remove sad reaction");
+    await choose("react-sad");
+    expect(pill()).toBe(null);
+    expect(react.mock.calls.map(([{ emoji }]) => emoji)).toEqual(["❤️", "😢"]);
+    expect(unreact.mock.calls).toEqual([[{ id: "m1", emoji: "😢" }]]);
+  });
+
+  test("taking back one that's saved shows at once too", async () => {
+    unreact.mockReturnValue(new Promise(() => {}));
+    await receive([reacted("❤️", "😂")]);
+    await hold("bubble-m1");
+    await choose("react-heart");
+    expect(pill()!.textContent).toBe("😂");
+  });
+
+  test("only the first of two quick taps counts", async () => {
+    await receive([text]);
+    await hold("bubble-m1");
+    await act(async () => {
+      const [heart, angry] = [find("react-heart")!, find("react-angry")!];
+      heart.click();
+      heart.click();
+      angry.click();
+    });
+    if (os === "ios") await tap("modal-gone");
+    expect(react.mock.calls).toEqual([[{ id: "m1", emoji: "❤️" }]]);
+  });
+
+  test("one that fails goes back to what it was, and says so", async () => {
+    react.mockRejectedValueOnce(new ConvexError("Nope."));
+    await receive([{ ...text, reactions: { mine: "😮", theirs: null } }]);
+    await hold("bubble-m1");
+    await choose("react-angry");
+    expect(alert.mock.lastCall!.slice(0, 2)).toEqual([
+      "Couldn’t update your reaction",
+      "Nope.",
+    ]);
+    expect(pill()!.textContent).toBe("😮");
+  });
+
+  test("shows the other member's as it comes and goes, next to mine", async () => {
+    const before = { ...text, reactions: { mine: "👍", theirs: null } };
+    await receive([before]);
+    const status = shown()!.replace("👍", "");
+    await receive([{ ...before, reactions: { mine: "👍", theirs: "😂" } }]);
+    expect(pill()!.textContent).toBe("👍😂");
+    expect(pill()!.getAttribute("aria-label")).toBe(
+      "You reacted with thumbs up, bob reacted with laughing",
+    );
+    expect(find("bubble-m1")!.getAttribute("aria-label")).toMatch(
+      /^bob: hi, .+, You reacted with thumbs up, bob reacted with laughing$/,
+    );
+    await receive([{ ...before, reactions: { mine: "👍", theirs: "👍" } }]);
+    expect(pill()!.textContent).toBe("👍2");
+    await receive([text]);
+    expect(pill()).toBe(null);
+    // The time is where it was.
+    expect(shown()).toBe(status);
+  });
+
+  test("deleting is one step further, and works as before", async () => {
+    await receive([{ ...text, outgoing: true, clientId: "k1" }]);
+    expect(find("bubble-k1")!.getAttribute("aria-description")).toBe(
+      "Touch and hold to react or delete",
+    );
+    await hold("bubble-k1");
+    expect(menuOptions()).toEqual(["Delete message", "Cancel"]);
+    await choose("menu-delete");
+    expect(alert.mock.lastCall![0]).toBe("Delete message?");
+    expect(options()).toEqual(["Cancel", "Delete for me", "Delete for everyone"]);
+    await press("Delete for me");
+    expect(remove.mock.calls).toEqual([[{ id: "m1", scope: "me" }]]);
+    expect(react).not.toHaveBeenCalled();
+  });
+
+  test("a photo of several keeps its menu, and the last of them its dialog", async () => {
+    await receive([{ ...text, photos: grid(0, 1) }]);
+    await hold("chat-photo-m1-1");
+    expect(menuOptions()).toEqual([
+      "Save this photo",
+      "Save all 2 photos",
+      "Delete this photo",
+      "Delete all 2 photos",
+      "Cancel",
+    ]);
+    await choose("menu-cancel");
+    await receive([{ ...text, batch: true, photos: grid(1) }]);
+    await hold("chat-photo-m1-1");
+    expect(menuOptions()).toEqual(["Delete photo", "Cancel"]);
+    await choose("menu-delete");
+    expect(options()).toEqual(["Cancel", "Whole message", "This photo"]);
+  });
+
+  test("closing the menu changes nothing", async () => {
+    await receive([text]);
+    await hold("bubble-m1");
+    await choose("menu-outside");
+    expect(react).not.toHaveBeenCalled();
+    expect(pill()).toBe(null);
+  });
+
+  test("once they can't message each other, mine can only be taken back", async () => {
+    canSend = false;
+    await receive([text]);
+    await hold("bubble-m1");
+    expect(find("modal")).toBe(null);
+    expect(alert.mock.lastCall![0]).toBe("Delete message?");
+    await receive([{ ...text, reactions: { mine: "😡", theirs: "❤️" } }]);
+    await hold("bubble-m1");
+    expect(choices()).toEqual(["😡*"]);
+    await choose("react-angry");
+    expect(unreact.mock.calls).toEqual([[{ id: "m1", emoji: "😡" }]]);
+    expect(react).not.toHaveBeenCalled();
+  });
+
+  test("thumbs down is called that, and can be taken back like the others", async () => {
+    await receive([text]);
+    await hold("bubble-m1");
+    expect(find("react-thumbs-down")!.getAttribute("aria-label")).toBe(
+      "React with thumbs down",
+    );
+    await choose("react-thumbs-down");
+    expect(react.mock.calls).toEqual([[{ id: "m1", emoji: "👎" }]]);
+    await receive([reacted("👎", "👎")]);
+    expect(pill()!.textContent).toBe("👎2");
+    expect(pill()!.getAttribute("aria-label")).toBe(
+      "You reacted with thumbs down, bob reacted with thumbs down",
+    );
+    await hold("bubble-m1");
+    expect(choices()[2]).toBe("👎*");
+    expect(find("react-thumbs-down")!.getAttribute("aria-label")).toBe(
+      "Remove thumbs down reaction",
+    );
+    await choose("react-thumbs-down");
+    expect(unreact.mock.calls).toEqual([[{ id: "m1", emoji: "👎" }]]);
+  });
+
+  describe("while the menu is open", () => {
+    test("it follows a reaction that's changed on another phone", async () => {
+      await receive([reacted("👍")]);
+      await hold("bubble-m1");
+      expect(choices()[1]).toBe("👍*");
+      await receive([reacted("😡")]);
+      expect(choices()).toEqual([...all.slice(0, -1), "😡*"]);
+      // What was "remove" a moment ago adds it now.
+      await choose("react-thumbs-up");
+      expect(unreact).not.toHaveBeenCalled();
+      expect(react.mock.calls).toEqual([[{ id: "m1", emoji: "👍" }]]);
+    });
+
+    test("a tap that came just before such a change only removes what it was on", async () => {
+      await receive([reacted("👍")]);
+      await hold("bubble-m1");
+      await tap("react-thumbs-up");
+      await receive([reacted("😡")]);
+      // On iOS it's only carried out now.
+      if (os === "ios") await tap("modal-gone");
+      expect(unreact.mock.calls).toEqual([[{ id: "m1", emoji: "👍" }]]);
+      expect(react).not.toHaveBeenCalled();
+      expect(pill()!.textContent).toBe("😡");
+    });
+
+    test("a change that fails is undone in it too", async () => {
+      let fail = (_: Error) => {};
+      react.mockReturnValueOnce(new Promise((_, no) => (fail = no)));
+      await receive([reacted("👍")]);
+      await hold("bubble-m1");
+      await choose("react-heart");
+      await hold("bubble-m1");
+      expect(choices().slice(0, 2)).toEqual(["❤️*", "👍"]);
+      await act(async () => fail(new ConvexError("Nope.")));
+      expect(choices().slice(0, 2)).toEqual(["❤️", "👍*"]);
+      await choose("react-thumbs-up");
+      expect(unreact.mock.calls).toEqual([[{ id: "m1", emoji: "👍" }]]);
+    });
+
+    test("an unfollow leaves only mine to take back, and following again the rest", async () => {
+      await receive([reacted("😢", "❤️")]);
+      await hold("bubble-m1");
+      expect(choices()).toHaveLength(7);
+      canSend = false;
+      await render();
+      expect(choices()).toEqual(["😢*"]);
+      expect(menuOptions()).toEqual(["Delete message", "Cancel"]);
+      canSend = true;
+      await render();
+      expect(choices()).toHaveLength(7);
+      canSend = false;
+      await render();
+      await choose("react-sad");
+      expect(unreact.mock.calls).toEqual([[{ id: "m1", emoji: "😢" }]]);
+    });
+
+    test("an unfollow without one leaves deleting", async () => {
+      await receive([text]);
+      await hold("bubble-m1");
+      canSend = false;
+      await render();
+      expect(choices()).toEqual([]);
+      await choose("menu-delete");
+      expect(alert.mock.lastCall![0]).toBe("Delete message?");
+    });
+
+    test.each([
+      ["the message", {}, "bubble-m1", []],
+      [
+        "the photo",
+        { photos: grid(0, 1, 2) },
+        "chat-photo-m1-1",
+        [{ ...text, photos: grid(0, 2) }],
+      ],
+    ])("it closes once %s is gone, and stays closed", async (_, extra, held, left) => {
+      const before = { ...text, ...extra };
+      await receive([before]);
+      await hold(held);
+      expect(find("modal")).not.toBe(null);
+      await receive(left);
+      expect(find("modal")).toBe(null);
+      if (os === "ios") await tap("modal-gone");
+      await receive([before]);
+      expect(find("modal")).toBe(null);
+      for (const call of [react, unreact, remove, removePhoto, alert])
+        expect(call).not.toHaveBeenCalled();
+      // And it can be opened again.
+      await hold(held);
+      expect(choices()).toEqual(all);
+    });
+
+    test("another message changes nothing in it", async () => {
+      await receive([text]);
+      await hold("bubble-m1");
+      await receive([{ ...text, id: "m2", createdAt: 2 }, text]);
+      await choose("react-heart");
+      expect(react.mock.calls).toEqual([[{ id: "m1", emoji: "❤️" }]]);
+    });
+
+    test("it counts the photos that are left", async () => {
+      await receive([{ ...text, photos: grid(0, 1, 2) }]);
+      await hold("chat-photo-m1-1");
+      await receive([{ ...text, photos: grid(0, 1) }]);
+      expect(menuOptions()).toContain("Save all 2 photos");
+      await receive([{ ...text, batch: true, photos: grid(1) }]);
+      expect(menuOptions()).toEqual(["Delete photo", "Cancel"]);
+      await choose("menu-cancel");
+    });
+  });
+
+  test("the hint says what holding it can do with mine, also after an unfollow", async () => {
+    const photos = [{ ...reacted("👍"), id: "m2", createdAt: 2, photos: grid(0, 1) }];
+    const hints = async (mine: string | null) => {
+      await receive([{ ...photos[0], reactions: { mine, theirs: "❤️" } }, reacted(mine, "❤️")]);
+      return [hint(), hint("chat-photo-m2")];
+    };
+    const start = "Touch and hold to";
+    expect(await hints(null)).toEqual([
+      `${start} react or delete`,
+      `${start} react, save or delete`,
+    ]);
+    expect(await hints("👍")).toEqual([
+      `${start} change or remove your reaction, or delete`,
+      `${start} change or remove your reaction, save or delete`,
+    ]);
+    canSend = false;
+    expect(await hints("👍")).toEqual([
+      `${start} remove your reaction, or delete`,
+      `${start} remove your reaction, save or delete`,
+    ]);
+    expect(await hints(null)).toEqual([
+      `${start} delete`,
+      `${start} save or delete`,
+    ]);
+  });
+
+  test("a backend from before them leaves holding as it was", async () => {
+    await receive([{ ...text, reactions: undefined }]);
+    expect(find("bubble-m1")!.getAttribute("aria-description")).toBe(
+      "Touch and hold to delete",
+    );
+    await hold("bubble-m1");
+    expect(find("modal")).toBe(null);
+    expect(alert.mock.lastCall![0]).toBe("Delete message?");
+  });
+
+  test("isn't offered while the message is being sent", async () => {
+    deliver.mockImplementationOnce(forever);
+    await write("hello");
+    await hold("bubble-client1");
+    expect(find("modal")).toBe(null);
   });
 });

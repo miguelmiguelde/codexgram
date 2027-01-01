@@ -42,6 +42,16 @@ async function setup() {
       },
       view: (id: Id<"stories">) => me.as.mutation(api.stories.view, { id }),
       remove: (id: Id<"stories">) => me.as.mutation(api.stories.remove, { id }),
+      like: (id: Id<"stories">, liked = true) =>
+        me.as.mutation(api.stories.setLike, { id, liked }),
+      /** Of each of a member's stories, whether this one likes it. */
+      likes: async (authorId: string) =>
+        (await open(authorId))?.stories.map(({ liked }) => liked),
+      /** Who likes one, as its owner is told. */
+      fans: async (id: Id<"stories">) =>
+        (await me.as.query(api.stories.viewers, { id, ...page() })).page.flatMap(
+          ({ profile, liked }) => (liked ? [profile.username] : []),
+        ),
       viewers: async (id: Id<"stories">) =>
         (await me.as.query(api.stories.viewers, { id, ...page() })).page.map(
           ({ profile }) => profile.username,
@@ -61,7 +71,12 @@ async function setup() {
   };
   const rows = <
     T extends
-      "stories" | "deletedStories" | "storyViews" | "storyViewCounts" | "media",
+      | "stories"
+      | "deletedStories"
+      | "storyViews"
+      | "storyViewCounts"
+      | "storyLikes"
+      | "media",
   >(
     table: T,
   ) => t.run((ctx) => ctx.db.query(table).collect());
@@ -590,3 +605,109 @@ test("the strip works for someone following 1,000 people with stories", async ()
   const { people: shown } = (await ben.as.query(api.stories.strip))!;
   expect(shown).toHaveLength(200);
 }, 60_000);
+
+describe("liking one", () => {
+  test("is kept until it's taken back, and only its owner is told", async () => {
+    const { ana, ben, cat, rows } = await members();
+    await cat.follow(ana.id);
+    const [{ id }, other] = [await ana.story(), await ana.story()];
+    expect(await ben.likes(ana.id)).toEqual([false, false]);
+    await ben.view(id);
+    await cat.view(id);
+    await ben.like(id);
+    expect(await ben.likes(ana.id)).toEqual([true, false]);
+    expect(await cat.likes(ana.id)).toEqual([false, false]);
+    expect(await ana.fans(id)).toEqual(["ben"]);
+    expect(await ana.viewers(id)).toEqual(["cat", "ben"]);
+    expect(await ana.fans(other.id)).toEqual([]);
+    // Not even who else likes it, or how many.
+    expect(await cat.viewers(id)).toEqual([]);
+    expect(await ben.viewers(id)).toEqual([]);
+    expect(await ana.likes(ana.id)).toEqual([undefined, undefined]);
+
+    await ben.like(id, false);
+    expect(await ben.likes(ana.id)).toEqual([false, false]);
+    expect(await ana.fans(id)).toEqual([]);
+    expect(await ana.viewers(id)).toEqual(["cat", "ben"]);
+    expect(await rows("storyLikes")).toEqual([]);
+  });
+
+  test("repeating it, also at the same moment, changes nothing", async () => {
+    const { ana, ben, rows } = await members();
+    const { id } = await ana.story();
+    await ben.like(id, false);
+    await Promise.all([1, 2, 3].map(() => ben.like(id)));
+    expect(await rows("storyLikes")).toHaveLength(1);
+    await ben.like(id, false);
+    await ben.like(id, false);
+    expect(await rows("storyLikes")).toEqual([]);
+  });
+
+  test("counts as having seen it, once", async () => {
+    const { ana, ben } = await members();
+    const { id } = await ana.story();
+    await ben.like(id);
+    await ben.view(id);
+    expect(await ana.fans(id)).toEqual(["ben"]);
+    expect((await ana.open())!.stories[0].views).toBe(1);
+    expect((await ben.open(ana.id))!.stories[0].seen).toBe(true);
+  });
+
+  test("only for those who can see it, and not the owner", async () => {
+    const { t, ana, ben, cat, rows } = await members();
+    const { id } = await ana.story();
+    await expect(cat.like(id)).rejects.toThrow("no longer available");
+    await expect(ana.like(id)).rejects.toThrow("your own");
+    await expect(
+      t.mutation(api.stories.setLike, { id, liked: true }),
+    ).rejects.toThrow("Sign in");
+    await ben.follow(ana.id, false);
+    await expect(ben.like(id)).rejects.toThrow("no longer available");
+    expect(await rows("storyLikes")).toEqual([]);
+    expect(await rows("storyViews")).toEqual([]);
+  });
+
+  test("not once its time is up, even if it's still stored", async () => {
+    const { ana, ben, rows } = await members();
+    const { id } = await ana.story();
+    vi.setSystemTime(Date.now() + 24 * HOUR);
+    await expect(ben.like(id)).rejects.toThrow("no longer available");
+    expect(await rows("storyLikes")).toEqual([]);
+  });
+
+  test.each(["deleted", "over"])("goes when the story is %s", async (how) => {
+    const { t, ana, ben, rows, pass } = await members();
+    const [one, two] = [await ana.story(), await ben.story()];
+    await ana.follow(ben.id);
+    await ana.like(two.id);
+    await ben.like(one.id);
+    // More than one batch, which also outnumbers the views.
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 450; i++)
+        await ctx.db.insert("storyLikes", {
+          storyId: one.id,
+          profileId: ben.id,
+        });
+    });
+    if (how === "deleted") await ana.remove(one.id);
+    else
+      await t.run((ctx) =>
+        ctx.db.patch("stories", one.id, { expiresAt: Date.now() }),
+      );
+    if (how === "over") await t.mutation(internal.stories.expire, { id: one.id });
+    await expect(ben.like(one.id)).rejects.toThrow("no longer available");
+    await pass(1);
+    await pass(1);
+    expect(await rows("storyLikes")).toMatchObject([{ storyId: two.id }]);
+    expect(await rows("storyViews")).toMatchObject([{ storyId: two.id }]);
+  });
+
+  test("has a limit, which repeating doesn't use up", async () => {
+    const { ana, ben } = await members();
+    const { id } = await ana.story();
+    for (let i = 0; i < 70; i++) await ben.like(id, false);
+    for (let i = 0; i < 71; i++) await ben.like(id);
+    for (let i = 0; i < 59; i++) await ben.like(id, i % 2 === 1);
+    await expect(ben.like(id)).rejects.toThrow("too often");
+  });
+});
