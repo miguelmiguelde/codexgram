@@ -31,9 +31,11 @@ type Env = {
   readonly CONVEX_CLOUD_URL: string;
   readonly CONVEX_SITE_URL: string;
   readonly CLERK_JWT_ISSUER_DOMAIN: string;
+  readonly CLERK_WEBHOOK_SECRET: string | undefined;
   readonly CLOUDINARY_API_KEY: string | undefined;
   readonly CLOUDINARY_API_SECRET: string | undefined;
   readonly CLOUDINARY_CLOUD_NAME: string | undefined;
+  readonly EXPO_ACCESS_TOKEN: string | undefined;
   readonly PHOTO_UPLOADS_PAUSED: string | undefined;
 };
 

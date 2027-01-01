@@ -55,6 +55,8 @@ const ownView = v.object({
   hasStories: v.literal(true),
   // And that it takes videos, for posts and stories.
   hasVideos: v.literal(true),
+  // And that it sends notifications.
+  hasPush: v.literal(true),
 });
 
 const findInterests = (ctx: QueryCtx, profileId: Id<"profiles">) =>
@@ -192,6 +194,7 @@ export const me = query({
         sharesPosts: true as const,
         hasStories: true as const,
         hasVideos: true as const,
+        hasPush: true as const,
       }
     );
   },

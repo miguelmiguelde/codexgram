@@ -25,10 +25,18 @@ vi.mock("@/session/client", () => ({
 }));
 vi.mock("@/config", () => ({ config: { convexUrl: "https://test" } }));
 const alert = vi.fn();
+const states = new Set<(state: string) => void>();
 vi.mock("react-native", async () =>
   (await import("./react-native")).reactNative({
     alert: (...args) => alert(...args),
     os: "android",
+    appState: {
+      currentState: "active",
+      addEventListener: (_: string, listener: (state: string) => void) => {
+        states.add(listener);
+        return { remove: () => void states.delete(listener) };
+      },
+    },
   }),
 );
 vi.mock("expo-secure-store", async () => (await import("./phone")).secureStore);
@@ -42,6 +50,9 @@ vi.mock("expo-image", () => ({
     loadAsync: async () => ({ width: 4, height: 3 }),
   },
 }));
+
+const endOthers = vi.hoisted(() => vi.fn());
+vi.mock("@/notifications/device", () => ({ endOthers }));
 
 const recordKey = "photo-picker-purpose";
 const markKey = "cleanup-pending";
@@ -99,6 +110,22 @@ afterEach(async () => {
   await close();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+test("notifications end for everyone else, whenever the member changes or the app comes back", async () => {
+  endOthers.mockReset();
+  const app = await launch();
+  expect(endOthers.mock.calls).toEqual([["u1"]]);
+  await app.switchTo("u2");
+  await app.switchTo(null);
+  expect(endOthers.mock.calls).toEqual([["u1"], ["u2"], [null]]);
+  // What's left is also finished while nobody is signed in.
+  for (const change of [...states]) change("background");
+  expect(endOthers).toHaveBeenCalledTimes(3);
+  for (const change of [...states]) change("active");
+  expect(endOthers.mock.calls.slice(3)).toEqual([[null]]);
+  await close();
+  expect(states.size).toBe(0);
 });
 
 test("a dialog does nothing once its session ends, unlike the next one's own", async () => {

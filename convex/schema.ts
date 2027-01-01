@@ -389,4 +389,50 @@ export default defineSchema({
   })
     .index("by_message", ["messageId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),
+
+  /**
+   * Phones that get a notification for a member's new messages. Never returned
+   * to clients. A phone has at most one row, for whoever is signed in on it.
+   */
+  pushDevices: defineTable({
+    profileId: v.id("profiles"),
+    // Where Expo delivers to. It stands for the phone, whoever uses it.
+    token: v.string(),
+    // Made up by the phone for one sign-in. Knowing it is the permission to
+    // remove the row, as signing out ends the login that could prove it.
+    secret: v.string(),
+    // Counted by the phone for each time it registers with this secret. Tells
+    // what's about an earlier registration from what's about this one.
+    generation: v.number(),
+    // When the app last said that this is still right.
+    seenAt: v.number(),
+  })
+    .index("by_profile", ["profileId", "seenAt"])
+    .index("by_token", ["token"])
+    .index("by_secret", ["secret"])
+    .index("by_seen", ["seenAt"]),
+
+  /**
+   * What was known of phones that aren't in `pushDevices` any more, so that a
+   * registration that was still on its way can't bring one back. Kept for two
+   * months.
+   */
+  endedPhones: defineTable({
+    secret: v.string(),
+    // The last one that counted. Only a later one may return. Without it the
+    // secret is over for good, as after signing out.
+    generation: v.optional(v.number()),
+    endedAt: v.number(),
+  })
+    .index("by_secret", ["secret"])
+    .index("by_ended", ["endedAt"]),
+
+  /**
+   * Accounts that Clerk deleted. Their last login still works for a moment, and
+   * must not register a phone again.
+   */
+  closedAccounts: defineTable({ tokenIdentifier: v.string() }).index(
+    "by_token",
+    ["tokenIdentifier"],
+  ),
 });

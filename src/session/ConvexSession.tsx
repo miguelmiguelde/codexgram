@@ -9,9 +9,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { ActivityIndicator, AppState, View } from "react-native";
 import { forgetAlerts } from "@/alert";
 import { config } from "@/config";
+import { endOthers } from "@/notifications/device";
 import { sessionEnded } from "./cleanup";
 import { SessionClient } from "./client";
 import { clearMemberData, finishClearing } from "./member-data";
@@ -68,6 +69,17 @@ export function ConvexSession({ children }: { children: ReactNode }) {
     previous.current = sessionId ?? null;
     if (sessionEnded(was, sessionId)) clearMemberData();
     else if (was === undefined && userId) finishClearing(userId);
+  }, [isLoaded, sessionId, userId]);
+
+  // Here, as it also has to be finished while nobody is signed in.
+  useEffect(() => {
+    if (!isLoaded) return;
+    const end = () => void endOthers(userId ?? null);
+    end();
+    const states = AppState.addEventListener("change", (state) => {
+      if (state === "active") end();
+    });
+    return () => states.remove();
   }, [isLoaded, sessionId, userId]);
 
   if (!isLoaded) return <Loading />;

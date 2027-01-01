@@ -12,6 +12,10 @@ const app = defineApp({
     CLOUDINARY_API_SECRET: v.optional(v.string()),
     // "chat" or "all" stops new uploads. Existing photos keep working.
     PHOTO_UPLOADS_PAUSED: v.optional(v.string()),
+    // Only needed once Expo is set to refuse pushes without one.
+    EXPO_ACCESS_TOKEN: v.optional(v.string()),
+    // Lets Clerk report deleted accounts to /clerk-webhook.
+    CLERK_WEBHOOK_SECRET: v.optional(v.string()),
   },
 });
 app.use(rateLimiter);

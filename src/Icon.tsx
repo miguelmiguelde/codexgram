@@ -21,6 +21,7 @@ const icons = {
   muted: ["speaker.slash.fill", require("../assets/images/icons/muted.svg")],
   trash: ["trash", require("../assets/images/icons/trash.svg")],
   eye: ["eye", require("../assets/images/icons/eye.svg")],
+  bell: ["bell", require("../assets/images/icons/bell.svg")],
   video: ["play.rectangle", require("../assets/images/icons/video.svg")],
 } as const satisfies Record<string, readonly [SFSymbol, unknown]>;
 

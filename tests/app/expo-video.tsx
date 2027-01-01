@@ -172,3 +172,7 @@ export function useEventListener(
     [player, name],
   );
 }
+
+/** An app without the package for notifications. Tests of those replace it. */
+export const isRunningInExpoGo = () => false;
+export const requireOptionalNativeModule = () => null;
