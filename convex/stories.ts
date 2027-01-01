@@ -21,6 +21,7 @@ import { maxStories, storyLifetime } from "./model/photos";
 import {
   activeStories,
   canSeeStories,
+  findStoryLike,
   findStoryView,
   findViewCount,
   isOver,
@@ -145,6 +146,8 @@ export const byAuthor = query({
           seen: v.boolean(),
           /** How many have seen it. Only told to its owner. */
           views: v.optional(v.number()),
+          /** Whether this member likes it. Left out for their own. */
+          liked: v.optional(v.boolean()),
         }),
       ),
     }),
@@ -177,6 +180,9 @@ export const byAuthor = query({
           expiresAt,
           seen: own || (await findStoryView(ctx, _id, viewer._id)) !== null,
           ...(own && { views: (await findViewCount(ctx, _id))?.views ?? 0 }),
+          ...(!own && {
+            liked: (await findStoryLike(ctx, _id, viewer._id)) !== null,
+          }),
         };
       }),
     );
@@ -184,11 +190,18 @@ export const byAuthor = query({
   },
 });
 
-/** Who has seen a story, the latest first. Nobody but its owner is told. */
+/**
+ * Who has seen a story, the latest first, and which of them like it. Nobody but
+ * its owner is told.
+ */
 export const viewers = query({
   args: { id: v.id("stories"), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(
-    v.object({ profile: profileView, viewedAt: v.number() }),
+    v.object({
+      profile: profileView,
+      viewedAt: v.number(),
+      liked: v.boolean(),
+    }),
   ),
   handler: async (ctx, { id, paginationOpts }) => {
     const viewer = await getViewer(ctx);
@@ -205,12 +218,13 @@ export const viewers = query({
       result.page.map(async ({ profileId, _creationTime }) => ({
         profile: await profile(profileId),
         viewedAt: _creationTime,
+        liked: (await findStoryLike(ctx, id, profileId)) !== null,
       })),
     );
     return {
       ...result,
-      page: page.flatMap(({ profile, viewedAt }) =>
-        profile ? [{ profile, viewedAt }] : [],
+      page: page.flatMap(({ profile, ...rest }) =>
+        profile ? [{ profile, ...rest }] : [],
       ),
     };
   },
@@ -299,19 +313,52 @@ export const view = mutation({
     const { authorId } = story;
     if (authorId === viewer._id) return null;
     if (!(await canSeeStories(ctx, viewer._id, authorId))) return null;
-    if (await findStoryView(ctx, id, viewer._id)) return null;
-    await limit(ctx, "storyView", viewer._id);
-    await ctx.db.insert("storyViews", {
-      storyId: id,
-      authorId,
-      profileId: viewer._id,
+    await noteView(ctx, story, viewer._id);
+    return null;
+  },
+});
+
+async function noteView(
+  ctx: MutationCtx,
+  { _id: storyId, authorId }: Doc<"stories">,
+  profileId: Id<"profiles">,
+) {
+  if (await findStoryView(ctx, storyId, profileId)) return;
+  await limit(ctx, "storyView", profileId);
+  await ctx.db.insert("storyViews", { storyId, authorId, profileId });
+  const count = await findViewCount(ctx, storyId);
+  if (count)
+    await ctx.db.patch("storyViewCounts", count._id, {
+      views: count.views + 1,
     });
-    const count = await findViewCount(ctx, id);
-    if (count)
-      await ctx.db.patch("storyViewCounts", count._id, {
-        views: count.views + 1,
-      });
-    else await ctx.db.insert("storyViewCounts", { storyId: id, views: 1 });
+  else await ctx.db.insert("storyViewCounts", { storyId, views: 1 });
+}
+
+/** Likes someone else's story, or takes that back. Repeating it is harmless. */
+export const setLike = mutation({
+  args: { id: v.id("stories"), liked: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, { id, liked }) => {
+    const viewer = await requireViewer(ctx);
+    const story = await ctx.db.get("stories", id);
+    // The same answer whether it's gone or not for them to see.
+    if (
+      !story ||
+      isOver(story, Date.now()) ||
+      !(await canSeeStories(ctx, viewer._id, story.authorId))
+    )
+      throw new ConvexError("This story is no longer available.");
+    if (story.authorId === viewer._id)
+      throw new ConvexError("You can’t like your own story.");
+    const like = await findStoryLike(ctx, id, viewer._id);
+    if (liked === (like !== null)) return null;
+    await limit(ctx, "storyLike", viewer._id);
+    if (like) await ctx.db.delete("storyLikes", like._id);
+    else {
+      await ctx.db.insert("storyLikes", { storyId: id, profileId: viewer._id });
+      // The owner finds likes among the views, and one can get here first.
+      await noteView(ctx, story, viewer._id);
+    }
     return null;
   },
 });
@@ -332,7 +379,7 @@ export const remove = mutation({
   },
 });
 
-/** Removes a story and its photo or video now, and its views in batches. */
+/** Removes a story and its photo or video now, and its views and likes in batches. */
 async function end(ctx: MutationCtx, { _id, mediaId }: Doc<"stories">) {
   await ctx.db.delete("stories", _id);
   const count = await findViewCount(ctx, _id);
@@ -350,8 +397,13 @@ export const purge = internalMutation({
       .query("storyViews")
       .withIndex("by_story", (q) => q.eq("storyId", id))
       .take(batch);
+    const likes = await ctx.db
+      .query("storyLikes")
+      .withIndex("by_story_and_profile", (q) => q.eq("storyId", id))
+      .take(batch);
     for (const { _id } of rows) await ctx.db.delete("storyViews", _id);
-    if (rows.length === batch)
+    for (const { _id } of likes) await ctx.db.delete("storyLikes", _id);
+    if (rows.length === batch || likes.length === batch)
       await ctx.scheduler.runAfter(0, internal.stories.purge, { id });
     return null;
   },

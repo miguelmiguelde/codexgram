@@ -24,6 +24,7 @@ import type * as model_interests from "../model/interests.js";
 import type * as model_limits from "../model/limits.js";
 import type * as model_photos from "../model/photos.js";
 import type * as model_push from "../model/push.js";
+import type * as model_reactions from "../model/reactions.js";
 import type * as model_saves from "../model/saves.js";
 import type * as model_search from "../model/search.js";
 import type * as model_stories from "../model/stories.js";
@@ -62,6 +63,7 @@ declare const fullApi: ApiFromModules<{
   "model/limits": typeof model_limits;
   "model/photos": typeof model_photos;
   "model/push": typeof model_push;
+  "model/reactions": typeof model_reactions;
   "model/saves": typeof model_saves;
   "model/search": typeof model_search;
   "model/stories": typeof model_stories;

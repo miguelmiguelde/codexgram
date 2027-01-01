@@ -6,6 +6,7 @@ import { getFunctionName } from "convex/server";
 import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import StoryScreen from "@/app/story/[id]";
+import { LikesProvider } from "@/feed/Likes";
 import { ProfileRow } from "@/feed/ProfileRow";
 import { NoticeProvider } from "@/Notice";
 import type { Photo } from "@/photos/picker";
@@ -36,6 +37,7 @@ type Story = {
   createdAt: number;
   expiresAt: number;
   views?: number;
+  liked?: boolean;
   video?: { path: string; duration: number };
 };
 /** What the server has: Ana is the member. */
@@ -57,6 +59,7 @@ let broken: Set<string>;
 let slow: Set<string>;
 const markSeen = vi.fn();
 const remove = vi.fn();
+const setLike = vi.fn();
 const publish = vi.fn();
 const upload = vi.fn();
 const alert = vi.fn();
@@ -133,6 +136,7 @@ vi.mock("convex/react", async (original) => ({
     ({
       "stories:view": markSeen,
       "stories:remove": remove,
+      "stories:setLike": setLike,
       "stories:publish": publish,
       "media:abandon": abandon,
     })[getFunctionName(mutation)],
@@ -332,7 +336,9 @@ const render = (node: ReactNode = screen) =>
     root.render(
       <NoticeProvider>
         {/* A new one each time, so what the server says now is asked for. */}
-        <StoriesProvider>{node}</StoriesProvider>
+        <LikesProvider>
+          <StoriesProvider>{node}</StoriesProvider>
+        </LikesProvider>
       </NoticeProvider>,
     );
   });
@@ -400,6 +406,7 @@ beforeEach(() => {
   router.canGoBack.mockReturnValue(true);
   markSeen.mockReset().mockResolvedValue(null);
   remove.mockReset().mockResolvedValue(null);
+  setLike.mockReset().mockResolvedValue(null);
   publish.mockReset().mockResolvedValue(null);
   upload.mockReset().mockResolvedValue("media1");
   pickPhotos.mockReset();
@@ -1695,6 +1702,99 @@ describe("the viewer", () => {
     expect(find("story-delete")).toBe(null);
   });
 
+  describe("liking one", () => {
+    const like = () => find("story-like")!;
+    const isLiked = () => [
+      like().getAttribute("aria-label"),
+      like().getAttribute("aria-selected"),
+      !!like().querySelector('[data-source*="heart-filled"]'),
+    ];
+    const on = ["Unlike story", "true", true];
+    const off = ["Like story", "false", false];
+    /** Ben's first, as the server has it. */
+    const has = (liked?: boolean) =>
+      void (server[ben] = [{ ...story("b1"), liked }, story("b2")]);
+    beforeEach(() => {
+      server = {};
+      has(false);
+    });
+
+    test("shows at once, and stays on the same one", async () => {
+      let save = () => {};
+      setLike.mockReturnValueOnce(new Promise<void>((done) => (save = done)));
+      await open(ben);
+      expect(isLiked()).toEqual(off);
+      await tap("story-like");
+      expect(isLiked()).toEqual(on);
+      expect(setLike.mock.calls).toEqual([[{ id: "b1", liked: true }]]);
+      expect(shown()).toBe("b1");
+      has(true);
+      await act(async () => save());
+      await render();
+      expect(isLiked()).toEqual(on);
+      await tap("story-like");
+      expect(setLike).toHaveBeenLastCalledWith({ id: "b1", liked: false });
+    });
+
+    test("quick taps each count, and the last one stands", async () => {
+      setLike.mockReturnValue(new Promise(() => {}));
+      await open(ben);
+      await act(async () => {
+        like().click();
+        like().click();
+        like().click();
+      });
+      expect(setLike.mock.calls.map(([{ liked }]) => liked)).toEqual([
+        true,
+        false,
+        true,
+      ]);
+      expect(isLiked()).toEqual(on);
+    });
+
+    test("is still there when coming back to it while it's saved", async () => {
+      setLike.mockReturnValue(new Promise(() => {}));
+      await open(ben);
+      await tap("story-like");
+      await tap("story-next");
+      expect(shown()).toBe("b2");
+      await tap("story-previous");
+      expect(isLiked()).toEqual(on);
+    });
+
+    test("one that fails is undone, and says so", async () => {
+      setLike.mockRejectedValueOnce(
+        new ConvexError("This story is no longer available."),
+      );
+      await open(ben);
+      await tap("story-like");
+      expect(alert.mock.lastCall!.slice(0, 2)).toEqual([
+        "Couldn’t update your like",
+        "This story is no longer available.",
+      ]);
+      expect(isLiked()).toEqual(off);
+      // The next dialog waits for this one.
+      await answer("Couldn’t update your like", "OK");
+    });
+
+    test("is offered once there's something to like", async () => {
+      slow.add("b1");
+      await open(ben);
+      expect(find("story-like")).toBe(null);
+    });
+
+    test("isn't offered for the member's own, or by an older backend", async () => {
+      server[ana] = [story("a1", true, 0)];
+      await open(ana);
+      expect(shown()).toBe("a1");
+      expect(find("story-like")).toBe(null);
+      has(undefined);
+      await open(ben);
+      expect(shown()).toBe("b1");
+      expect(find("story-like")).toBe(null);
+    });
+  });
+
   describe("for the member's own", () => {
     beforeEach(() => {
       server = {
@@ -1718,6 +1818,19 @@ describe("the viewer", () => {
       await tap("viewers-close");
       await pass(5000);
       expect(shown()).toBe("a2");
+    });
+
+    test("shows which of them like it, to see and to hear", async () => {
+      viewed.results = [
+        { profile: profile(ben), viewedAt: Date.now(), liked: true },
+        { profile: profile(cat), viewedAt: Date.now(), liked: false },
+      ];
+      await open(ana);
+      await tap("story-viewers");
+      expect(!!find(`story-liked-${ben}`)).toBe(true);
+      expect(!!find(`story-liked-${cat}`)).toBe(false);
+      expect(label(`story-viewer-${ben}`)).toBe("ben, Just now, liked your story");
+      expect(label(`story-viewer-${cat}`)).toBe("cat, Just now");
     });
 
     test("says when nobody has, but not before that's known", async () => {

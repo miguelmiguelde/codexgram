@@ -20,6 +20,13 @@ import { deliveryUrl } from "./model/cloudinary";
 import { limit } from "./model/limits";
 import { maxPhotos } from "./model/photos";
 import { announce } from "./model/push";
+import {
+  dropReactions,
+  emojiValidator,
+  reactionsFor,
+  reactionsTo,
+  reactionsView,
+} from "./model/reactions";
 import { getViewer, requireViewer } from "./model/viewer";
 import { profileView, sharedPostView, viewsFor } from "./model/views";
 import { presence } from "./presence";
@@ -613,6 +620,7 @@ const messageRow = v.object({
   photo: v.optional(v.object({ ratio: v.number() })),
   // Only when the message shares a post. Null once that isn't available.
   post: v.optional(v.union(sharedPostView, v.null())),
+  reactions: reactionsView,
   createdAt: v.number(),
   // Only on the viewer's own messages.
   clientId: v.optional(v.string()),
@@ -649,6 +657,7 @@ async function rowsFor(
         batch: visible.length > 0 && (await isBatch(ctx, row)),
         photo: photos[0] && { ratio: photos[0].ratio },
         post: shared ? await sharedPost(shared.postId) : undefined,
+        reactions: await reactionsFor(ctx, row._id, side.profileId),
         createdAt: row._creationTime,
         clientId: outgoing ? row.clientId : undefined,
       };
@@ -1070,6 +1079,7 @@ async function erase(ctx: MutationCtx, message: Doc<"messages">) {
     .withIndex("by_message", (q) => q.eq("messageId", messageId))
     .collect();
   for (const { _id } of others) await ctx.db.delete("messagePhotos", _id);
+  await dropReactions(ctx, messageId);
   const shared = await findShared(ctx, messageId);
   if (shared) await ctx.db.delete("sharedPosts", shared._id);
   await ctx.db.delete("messages", messageId);
@@ -1157,6 +1167,65 @@ export const removePhoto = mutation({
       });
     }
     await tidy(ctx, id);
+    return null;
+  },
+});
+
+/** A message the caller can react to, and their reaction if they have one. */
+async function findReacted(ctx: MutationCtx, id: Id<"messages">) {
+  const viewer = await requireViewer(ctx);
+  const message = await ctx.db.get("messages", id);
+  const side =
+    message && (await findMember(ctx, message.conversationId, viewer._id));
+  // The same answer whether it's gone, someone else's, or never existed.
+  if (!side || (await isHidden(ctx, id, viewer._id)))
+    throw new ConvexError("This message is no longer available.");
+  const mine = (await reactionsTo(ctx, id)).find(
+    ({ profileId }) => profileId === viewer._id,
+  );
+  return { side, mine };
+}
+
+/**
+ * Sets the caller's one reaction to a message, by the same rules as sending. It
+ * isn't a message: previews, unread counts and notifications stay as they are.
+ */
+export const react = mutation({
+  args: { id: v.id("messages"), emoji: emojiValidator },
+  returns: v.null(),
+  handler: async (ctx, { id, emoji }) => {
+    const { side, mine } = await findReacted(ctx, id);
+    if (mine?.emoji === emoji) return null;
+    const { profileId, otherId } = side;
+    if (!(await areMutual(ctx, profileId, otherId)))
+      throw new ConvexError(
+        "You can react to messages once you both follow each other.",
+      );
+    await limit(ctx, "reaction", profileId);
+    if (mine) await ctx.db.patch("messageReactions", mine._id, { emoji });
+    else
+      await ctx.db.insert("messageReactions", {
+        messageId: id,
+        profileId,
+        emoji,
+      });
+    return null;
+  },
+});
+
+/**
+ * Takes back the caller's reaction, also after an unfollow. Only the one that's
+ * named: they may have chosen another since, on this phone or a different one,
+ * and that one stays.
+ */
+export const unreact = mutation({
+  args: { id: v.id("messages"), emoji: emojiValidator },
+  returns: v.null(),
+  handler: async (ctx, { id, emoji }) => {
+    const { side, mine } = await findReacted(ctx, id);
+    if (mine?.emoji !== emoji) return null;
+    await limit(ctx, "reaction", side.profileId);
+    await ctx.db.delete("messageReactions", mine._id);
     return null;
   },
 });

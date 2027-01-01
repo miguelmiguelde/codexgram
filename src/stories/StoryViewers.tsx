@@ -1,6 +1,7 @@
 import { Avatar } from "@/feed/ProfileRow";
 import { timeAgo } from "@/feed/time-ago";
 import { usePaginatedQuery } from "convex/react";
+import { Image } from "expo-image";
 import {
   ActivityIndicator,
   FlatList,
@@ -15,7 +16,7 @@ import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { useServerNow } from "./server-time";
 
-/** Who has seen one of the member's own stories. */
+/** Who has seen one of the member's own stories, and who of them likes it. */
 export function StoryViewers({
   id,
   onClose,
@@ -69,13 +70,25 @@ export function StoryViewers({
               paddingHorizontal: 20,
               paddingBottom: bottom + 16,
             }}
-            renderItem={({ item: { profile, viewedAt } }) => (
-              <View style={styles.row} accessible>
+            renderItem={({ item: { profile, viewedAt, liked } }) => (
+              <View
+                testID={`story-viewer-${profile.id}`}
+                style={styles.row}
+                accessible
+                accessibilityLabel={`${profile.username}, ${timeAgo(viewedAt, now)}${liked ? ", liked your story" : ""}`}
+              >
                 <Avatar profile={profile} size={44} />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.username}>{profile.username}</Text>
                   <Text style={styles.detail}>{timeAgo(viewedAt, now)}</Text>
                 </View>
+                {liked && (
+                  <Image
+                    testID={`story-liked-${profile.id}`}
+                    source={require("../../assets/images/explore/heart-filled.svg")}
+                    style={{ width: 22, height: 22 }}
+                  />
+                )}
               </View>
             )}
             ListEmptyComponent={

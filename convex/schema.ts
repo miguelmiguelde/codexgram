@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { emojiValidator } from "./model/reactions";
 
 export const mediaPurpose = v.union(
   v.literal("post"),
@@ -189,7 +190,7 @@ export default defineSchema({
 
   /**
    * Photos and videos that can be seen for a day. Their media has the purpose
-   * "post", and these four are separate tables, for the same reason as the
+   * "post", and these five are separate tables, for the same reason as the
    * upload tables above. Removed once deleted or expired, along with the file.
    */
   stories: defineTable({
@@ -226,6 +227,15 @@ export default defineSchema({
     .index("by_story", ["storyId"])
     .index("by_story_and_profile", ["storyId", "profileId"])
     .index("by_profile_and_author", ["profileId", "authorId"]),
+
+  /**
+   * One row for each member who likes a story, who always has one in
+   * `storyViews` too. Only its owner learns of the others'.
+   */
+  storyLikes: defineTable({
+    storyId: v.id("stories"),
+    profileId: v.id("profiles"),
+  }).index("by_story_and_profile", ["storyId", "profileId"]),
 
   /**
    * Missing while nobody saw it. Not on the story itself, or each view would
@@ -290,7 +300,7 @@ export default defineSchema({
     .index("by_media", ["mediaId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),
 
-  // The next eight are separate from `messages` for the same reason as the upload
+  // The next nine are separate from `messages` for the same reason as the upload
   // tables above.
 
   /**
@@ -313,6 +323,13 @@ export default defineSchema({
     messageId: v.id("messages"),
     postId: v.id("posts"),
   }).index("by_message", ["messageId"]),
+
+  /** At most one for each member of the chat. */
+  messageReactions: defineTable({
+    messageId: v.id("messages"),
+    profileId: v.id("profiles"),
+    emoji: emojiValidator,
+  }).index("by_message", ["messageId", "profileId"]),
 
   /** Single photos one member deleted for themselves. The other sees them. */
   hiddenPhotos: defineTable({

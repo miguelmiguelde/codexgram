@@ -28,10 +28,17 @@ export function reactNative({
     children?: ReactNode;
     testID?: string;
     accessibilityElementsHidden?: boolean;
+    accessibilityLabel?: string;
   };
-  const Box = ({ children, testID, accessibilityElementsHidden }: Props) => (
+  const Box = ({
+    children,
+    testID,
+    accessibilityElementsHidden,
+    accessibilityLabel,
+  }: Props) => (
     <div
       data-testid={testID}
+      aria-label={accessibilityLabel}
       aria-hidden={accessibilityElementsHidden || undefined}
     >
       {children}
@@ -113,17 +120,22 @@ export function reactNative({
       onPressOut,
       disabled,
       accessibilityLabel,
+      accessibilityHint,
+      accessibilityState,
     }: Props & {
       onPress?: () => void;
       onLongPress?: () => void;
       onPressIn?: () => void;
       onPressOut?: () => void;
       disabled?: boolean;
-      accessibilityLabel?: string;
+      accessibilityHint?: string;
+      accessibilityState?: { selected?: boolean };
     }) => (
       <div
         data-testid={testID}
         aria-label={accessibilityLabel}
+        aria-description={accessibilityHint}
+        aria-selected={accessibilityState?.selected}
         onMouseDown={onPressIn}
         onMouseUp={onPressOut}
         onContextMenu={(event) => {

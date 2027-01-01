@@ -3,6 +3,7 @@ import type { Person } from "@/feed/profiles";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ChatPhoto, type BubblePhoto } from "./ChatPhoto";
 import { photoGap, photoRows } from "./photo-rows";
+import { describeReactions, type Reactions } from "./reactions";
 import { SharedPostCard } from "./SharedPost";
 import type { SharedPost } from "./shared-post";
 import { clock } from "./time";
@@ -25,21 +26,34 @@ export type BubbleMessage = {
   onOpenPost?: () => void;
   /** How many of the photos were saved to the gallery, while that's going on. */
   saving?: { done: number; total: number };
-  /** Offers to delete a delivered message, or the photo that was held. */
+  /** Left out while it's being sent, and by a backend that has none. */
+  reactions?: Reactions;
+  /** Whether holding it offers them. */
+  canReact?: boolean;
+  /** Offers what can be done with a delivered message, or the held photo. */
   onLongPress?: (position?: number) => void;
 };
 
 type Props = {
   message: BubbleMessage;
   sender: Person;
+  /** The other member's name, whoever sent this. */
+  otherName: string;
   scale: number;
   /** Shown above the first message of each day. */
   day?: string;
 };
 
-export function Bubble({ message, sender, scale: s, day }: Props) {
+export function Bubble({ message, sender, otherName, scale: s, day }: Props) {
   const { outgoing, text, photos, createdAt, sending, onFailed } = message;
-  const { onCancelUpload, onLongPress, post, saving } = message;
+  const { onCancelUpload, onLongPress, post, saving, reactions } = message;
+  const { deleteHint, menuHint } = hintsFor(
+    message.canReact,
+    !!reactions?.mine,
+  );
+  // With a photo or post the reactions are read out on their own, once.
+  const isWhole = !photos.length && !post;
+  const reacted = reactions ? describeReactions(reactions, otherName) : "";
   const several = photos.length > 1;
   const uploading = photos.some(
     ({ progress }) => progress !== undefined && progress < 1,
@@ -74,11 +88,14 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
         onPress={onFailed}
         onLongPress={onLongPress && (() => onLongPress())}
         // A photo or post is its own button, with the same label.
-        accessible={!photos.length && !post}
+        accessible={isWhole}
         accessibilityRole={onFailed ? "button" : "text"}
-        accessibilityLabel={describe(
-          post === null ? "Post unavailable" : undefined,
-        )}
+        accessibilityLabel={[
+          describe(post === null ? "Post unavailable" : undefined),
+          reacted,
+        ]
+          .filter(Boolean)
+          .join(", ")}
         accessibilityHint={onLongPress && deleteHint}
         style={[
           styles.message,
@@ -164,6 +181,36 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
             )}
           </View>
         </View>
+        {reactions && reacted && (
+          <View
+            testID={`reactions-${message.key}`}
+            accessible={!isWhole}
+            accessibilityLabel={reacted}
+            style={[
+              styles.reactions,
+              {
+                // Over the bubble's lower edge.
+                marginTop: -7 * s,
+                marginHorizontal: 61 * s,
+                paddingHorizontal: 7 * s,
+                paddingVertical: 2 * s,
+                gap: 3 * s,
+              },
+            ]}
+          >
+            {[...new Set([reactions.mine, reactions.theirs])].map(
+              (emoji) =>
+                emoji && (
+                  <Text key={emoji} style={{ fontSize: 15 * s }}>
+                    {emoji}
+                  </Text>
+                ),
+            )}
+            {reactions.mine === reactions.theirs && (
+              <Text style={[styles.both, { fontSize: 13 * s }]}>2</Text>
+            )}
+          </View>
+        )}
         <View
           style={[
             styles.status,
@@ -198,13 +245,38 @@ export function Bubble({ message, sender, scale: s, day }: Props) {
   );
 }
 
-const deleteHint = "Touch and hold to delete";
-const menuHint = "Touch and hold to save or delete";
+/**
+ * What holding a message, or a photo of several, offers. A reaction can be taken
+ * back even when none can be added.
+ */
+function hintsFor(canReact = false, hasReacted = false) {
+  const hold = "Touch and hold to";
+  if (hasReacted) {
+    const change = `${canReact ? "change or remove" : "remove"} your reaction`;
+    return {
+      deleteHint: `${hold} ${change}, or delete`,
+      menuHint: `${hold} ${change}, save or delete`,
+    };
+  }
+  return {
+    deleteHint: `${hold} ${canReact ? "react or " : ""}delete`,
+    menuHint: `${hold} ${canReact ? "react, " : ""}save or delete`,
+  };
+}
 
 const styles = StyleSheet.create({
   day: { textAlign: "center", color: "#585b70", fontWeight: "500" },
   message: { marginBottom: 19 },
   photos: { flexDirection: "row", gap: photoGap },
+  reactions: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: "#dedfe9",
+    backgroundColor: "white",
+  },
+  both: { color: "#585b70", fontWeight: "600" },
   status: { flexDirection: "row", alignItems: "center" },
   cancel: { color: "#5149ee", fontWeight: "600" },
   pair: { width: "100%", alignItems: "center" },

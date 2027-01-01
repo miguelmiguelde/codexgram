@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api } from "../../convex/_generated/api";
 import { RoundButton } from "./RoundButton";
 import { useServerNow } from "./server-time";
+import { StoryLike } from "./StoryLike";
 import { StoryProgress } from "./StoryProgress";
 import { StoryVideo } from "./StoryVideo";
 import { setSoundOff, useSoundOff } from "@/video/sound";
@@ -61,6 +62,8 @@ export function StoryPage({
   onClose,
 }: Props) {
   const { id, photo: path, video, createdAt, seen: isSeen, views = 0 } = story;
+  // Left out for the member's own, and by a backend from before likes.
+  const { liked } = story;
   const insets = useSafeAreaInsets();
   const now = useServerNow();
   const photo = useMemberPhoto(path);
@@ -132,6 +135,14 @@ export function StoryPage({
     onLongPress: () => {},
     delayLongPress: 250,
   };
+  const bottom = [
+    styles.bottom,
+    {
+      paddingBottom: insets.bottom + 12,
+      paddingLeft: insets.left + 12,
+      paddingRight: insets.right + 12,
+    },
+  ];
   return (
     <View style={{ flex: 1 }}>
       {!photo.failed && !hasVideoFailed && (
@@ -280,17 +291,7 @@ export function StoryPage({
         </View>
       </View>
       {author.own && (
-        <View
-          pointerEvents="box-none"
-          style={[
-            styles.bottom,
-            {
-              paddingBottom: insets.bottom + 12,
-              paddingLeft: insets.left + 12,
-              paddingRight: insets.right + 12,
-            },
-          ]}
-        >
+        <View pointerEvents="box-none" style={bottom}>
           <Pressable
             testID="story-viewers"
             accessibilityRole="button"
@@ -312,6 +313,14 @@ export function StoryPage({
             icon="trash"
             onPress={askToDelete}
           />
+        </View>
+      )}
+      {!author.own && liked !== undefined && isLoaded && (
+        <View
+          pointerEvents="box-none"
+          style={[bottom, { justifyContent: "flex-end" }]}
+        >
+          <StoryLike id={id} liked={liked} />
         </View>
       )}
       {open === "viewers" && (

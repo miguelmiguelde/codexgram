@@ -4,8 +4,9 @@ import { HeldDraft } from "@/chat/HeldDraft";
 import { useOutbox } from "@/chat/Outbox";
 import type { Outgoing } from "@/chat/outbox-queue";
 import { dayAbove, mergeMessages, newestSeen } from "@/chat/timeline";
-import { ActionMenu, type Menu } from "@/chat/ActionMenu";
+import { MessageMenu } from "@/chat/MessageMenu";
 import { messageKey } from "@/chat/photo-timeline";
+import { useReactions } from "@/chat/reactions";
 import { useDeleteMessage } from "@/chat/use-delete-message";
 import { useFeedSession } from "@/feed/FeedSession";
 import { openProfile } from "@/feed/open-profile";
@@ -92,10 +93,15 @@ function Chat({ id }: { id: string | null }) {
   });
   const { items, sentPhotos, send, retry, discard, forgetPhoto } = useOutbox();
   useForgetDeleted(history, forgetPhoto);
-  const showDelete = useDeleteMessage();
+  const { askToDelete } = useDeleteMessage();
+  const { reactionsOf, choicesFor } = useReactions();
   const { saveAll, progressOf } = useSavePhotos();
   const { save } = useSavePhoto();
-  const [menu, setMenu] = useState<Menu>();
+  /** What the open menu is about: a message, or one of its photos. */
+  const [onHold, setOnHold] = useState<{
+    id: Id<"messages">;
+    position?: number;
+  }>();
   // Photos can be deleted, or lose their file here, while others are saved.
   const fileOf = (messageId: string, position: number) => {
     const row = history.results.find((row) => row.id === messageId);
@@ -207,6 +213,43 @@ function Chat({ id }: { id: string | null }) {
     ]);
   }
 
+  /** Undefined from a backend that has no reactions. */
+  function choicesOf(row: Delivered) {
+    const reactions = reactionsOf(row);
+    return reactions && choicesFor(row.id, reactions, !!thread?.canSend);
+  }
+  const heldRow =
+    onHold &&
+    person &&
+    history.results.find(
+      ({ id, photos }) =>
+        id === onHold.id &&
+        (onHold.position === undefined ||
+          photos.some(({ position }) => position === onHold.position)),
+    );
+  // The message or photo went, and mustn't open it again if it comes back.
+  if (onHold && !heldRow) setOnHold(undefined);
+
+  /** Saves the held photo, or else every one of its message. */
+  function saveHeld(position?: number) {
+    if (!heldRow) return;
+    const { id: messageId, clientId, photos } = heldRow;
+    const key = messageKey({ messageId, clientId });
+    // The server is asked in any case, so this can outlive the screen.
+    const find = (position: number) => ({
+      file: latestFileOf.current(messageId, position),
+      path: `/chat-photos/${messageId}/full/${position}`,
+    });
+    if (position !== undefined)
+      void save(keyIn(key, position), () => find(position));
+    else
+      void saveAll(
+        key,
+        photos.map(({ position }) => position),
+        find,
+      );
+  }
+
   // Newest first keeps the last bubble anchored above the keyboard.
   const messages = mergeMessages<Row>(
     items
@@ -238,6 +281,8 @@ function Chat({ id }: { id: string | null }) {
     // The same key as while sending, so the bubble doesn't remount.
     history.results.map((row) => ({
       ...row,
+      reactions: reactionsOf(row),
+      canReact: !!row.reactions && !!thread?.canSend,
       key: row.clientId ?? row.id,
       // With a post it's only a stand-in, for where that can't be shown.
       text: row.post === undefined ? row.text : "",
@@ -256,28 +301,14 @@ function Chat({ id }: { id: string | null }) {
         }),
       saving: progressOf(messageKey({ messageId: row.id, clientId: row.clientId })),
       onLongPress: (position?: number) => {
-        const key = messageKey({ messageId: row.id, clientId: row.clientId });
-        // The server is asked in any case, so this can outlive the screen.
-        const find = (position: number) => ({
-          file: latestFileOf.current(row.id, position),
-          path: `/chat-photos/${row.id}/full/${position}`,
-        });
-        showDelete(row, position, {
-          save: {
-            // A second finger doesn't replace the one that's open.
-            showMenu: (next) => setMenu((now) => now ?? next),
-            saveOne() {
-              if (position === undefined) return;
-              void save(keyIn(key, position), () => find(position));
-            },
-            saveAll: () =>
-              void saveAll(
-                key,
-                row.photos.map((photo) => photo.position),
-                find,
-              ),
-          },
-        });
+        const isPhotoOfSeveral =
+          position !== undefined && row.photos.length > 1;
+        if (!isPhotoOfSeveral && !choicesOf(row)?.length)
+          return askToDelete(row, position);
+        // It would stay open over the menu.
+        Keyboard.dismiss();
+        // A second finger doesn't replace the one that's open.
+        setOnHold((now) => now ?? { id: row.id, position });
       },
     })),
   );
@@ -408,6 +439,7 @@ function Chat({ id }: { id: string | null }) {
                 <Bubble
                   message={item}
                   sender={item.outgoing ? viewer : person}
+                  otherName={person.username}
                   day={dayAbove(
                     messages,
                     index,
@@ -617,7 +649,14 @@ function Chat({ id }: { id: string | null }) {
           </>
         )}
       </KeyboardAvoidingView>
-      <ActionMenu menu={menu} onClose={() => setMenu(undefined)} />
+      <MessageMenu
+        message={heldRow || undefined}
+        position={onHold?.position}
+        reactions={heldRow ? choicesOf(heldRow) : undefined}
+        onSaveOne={() => saveHeld(onHold?.position)}
+        onSaveAll={() => saveHeld()}
+        onClose={() => setOnHold(undefined)}
+      />
     </SafeAreaView>
   );
 }

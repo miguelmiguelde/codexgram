@@ -2,28 +2,26 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { showError } from "./show-error";
 
 /**
- * Shows an on/off choice immediately while it saves. Once the request settles
+ * Shows a choice immediately while it saves. Once the request settles
  * the server value takes over again, which also undoes a failed change.
  * `onSaved` hears of a change that worked, unless a newer tap has replaced it.
  */
-export function usePendingFlags(
+export function usePendingChoices<T>(
   errorTitle: string,
-  send: (id: string, value: boolean) => Promise<unknown>,
-  onSaved?: (value: boolean) => void,
+  send: (id: string, value: T) => Promise<unknown>,
+  onSaved?: (value: T) => void,
 ) {
-  const [pending, setPending] = useState<ReadonlyMap<string, boolean>>(
-    new Map(),
-  );
+  const [pending, setPending] = useState<ReadonlyMap<string, T>>(new Map());
   const latest = useRef(new Map<string, number>());
   // What was last asked for. A tap can come before that is rendered, or before
   // the server's answer to it is, so it's kept until then.
-  const wanted = useRef(new Map<string, { value: boolean; done: boolean }>());
+  const wanted = useRef(new Map<string, { value: T; done: boolean }>());
   useLayoutEffect(() => {
     for (const [id, { done }] of wanted.current)
       if (done && !pending.has(id)) wanted.current.delete(id);
   }, [pending]);
 
-  async function set(id: string, value: boolean) {
+  async function set(id: string, value: T) {
     const turn = (latest.current.get(id) ?? 0) + 1;
     latest.current.set(id, turn);
     const request = { value, done: false };
@@ -48,9 +46,21 @@ export function usePendingFlags(
     });
   }
 
+  /** What was last asked for, unless the server's answer to it is there. */
+  const latestOf = (id: string) => wanted.current.get(id)?.value;
+
+  return { pending, set, latestOf };
+}
+
+/** The same for something that's on or off. */
+export function usePendingFlags(
+  ...options: Parameters<typeof usePendingChoices<boolean>>
+) {
+  const { pending, set, latestOf } = usePendingChoices<boolean>(...options);
+
   /** Changes it from what was last asked for, or else from `current`. */
   function toggle(id: string, current: boolean) {
-    void set(id, !(wanted.current.get(id)?.value ?? current));
+    void set(id, !(latestOf(id) ?? current));
   }
 
   return { pending, set, toggle };

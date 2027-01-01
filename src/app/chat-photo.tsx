@@ -96,7 +96,7 @@ export default function ChatPhotoViewer() {
   const held = item?.clientId ?? client ?? "";
   useEffect(() => hold(held), [hold, held]);
 
-  const askDelete = useDeleteMessage();
+  const { askToDelete } = useDeleteMessage();
   // After deleting the open photo, go on to the one that takes its place.
   const [deleted, setDeleted] = useState<string>();
   const leaving = deleted === current && !item;
@@ -172,9 +172,7 @@ export default function ChatPhotoViewer() {
       onDelete={
         delivered &&
         (() =>
-          askDelete(delivered, item.position, {
-            onDeleted: () => setDeleted(current),
-          }))
+          askToDelete(delivered, item.position, () => setDeleted(current)))
       }
     />
   );
