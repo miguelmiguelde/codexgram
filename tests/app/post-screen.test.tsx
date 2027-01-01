@@ -8,6 +8,7 @@ import PostDetail from "@/app/post/[id]";
 import { FollowButton, FollowsProvider } from "@/feed/Follows";
 import type { Post } from "@/feed/posts";
 import type { Id } from "../../convex/_generated/dataModel";
+import { players, playing } from "./expo-video";
 
 const postId = "p1p1p1p1p1p1p1p1p1";
 const bob = "b0b0b0b0b0b0b0b0b0" as Id<"profiles">;
@@ -64,16 +65,57 @@ vi.mock("convex/react", async (original) => ({
   useMutation: (mutation: Parameters<typeof getFunctionName>[0]) =>
     getFunctionName(mutation) === "follows:set" ? follow : vi.fn(),
 }));
-vi.mock("react-native", async () =>
-  (await import("./react-native")).reactNative({
+type Layout = (event: {
+  nativeEvent: { layout: { y: number; height: number } };
+}) => void;
+let measureMedia: Layout;
+let measureViewport: Layout;
+let scroll: (event: { nativeEvent: { contentOffset: { y: number } } }) => void;
+const scrollTo = vi.fn();
+vi.mock("react-native", async () => {
+  const native = (await import("./react-native")).reactNative({
     alert: (...args) => alert(...args),
-  }),
-);
+  });
+  return {
+    ...native,
+    ScrollView: ({
+      ref,
+      children,
+      onLayout,
+      onScroll,
+    }: {
+      ref: { current: object };
+      children: ReactNode;
+      onLayout: Layout;
+      onScroll: typeof scroll;
+    }) => {
+      ref.current = { scrollTo };
+      measureViewport = onLayout;
+      scroll = onScroll;
+      return <div>{children}</div>;
+    },
+    View: ({
+      children,
+      testID,
+      onLayout,
+    }: {
+      children: ReactNode;
+      testID?: string;
+      onLayout: Layout;
+    }) => {
+      if (testID === "post-media") measureMedia = onLayout;
+      return <native.View testID={testID}>{children}</native.View>;
+    },
+  };
+});
 vi.mock("react-native-safe-area-context", () => ({
-  SafeAreaView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  SafeAreaView: ({ children }: { children?: ReactNode }) => (
+    <div>{children}</div>
+  ),
   useSafeAreaInsets: () => ({ top: 0, left: 0, right: 0, bottom: 0 }),
 }));
 vi.mock("expo-router", () => ({
+  useIsFocused: () => true,
   useLocalSearchParams: () => ({ id: postId }),
   router: {},
 }));
@@ -84,7 +126,39 @@ vi.mock("@/feed/FeedSession", () => ({
 }));
 vi.mock("@/feed/ProfilePager", () => ({ ProfilePager: () => null }));
 vi.mock("@/feed/ProfileRow", () => ({ Avatar: () => null }));
-vi.mock("@/feed/PostPhoto", () => ({ PostPhoto: () => null }));
+vi.mock("@/feed/PhotoGestures", () => ({
+  PhotoGestures: ({
+    children,
+    onOpen,
+    testID,
+  }: {
+    children: ReactNode;
+    onOpen: () => void;
+    testID: string;
+  }) => (
+    <button data-testid={testID} onClick={onOpen}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("@/photos/MemberPhoto", () => ({ MemberPhoto: () => null }));
+vi.mock("@/config", () => ({
+  config: { convexSiteUrl: "https://test.convex.site" },
+}));
+vi.mock("@/session/ConvexSession", () => {
+  const photoToken = { peek: () => "token" };
+  return { useSessionState: () => ({ photoToken }) };
+});
+vi.mock("react-native-reanimated", async () => ({
+  default: { View: (await import("react-native")).View },
+  Easing: {},
+  ReduceMotion: {},
+  cancelAnimation: () => {},
+  useAnimatedStyle: () => ({}),
+  useReducedMotion: () => true,
+  useSharedValue: () => ({ set: () => {} }),
+  withTiming: () => 0,
+}));
 vi.mock("@/feed/PostButtons", () => ({
   SaveButton: () => null,
   ShareButton: () => null,
@@ -136,6 +210,23 @@ test("the screen is headed Post", async () => {
   await open();
   expect(text()).toMatch(/^Post(?! Details)/);
   expect(text()).not.toContain("Post Details");
+});
+
+test("tapping Play at 55% visibility scrolls to the video and starts it", async () => {
+  post = { ...written(), video: { path: "/videos/clip", duration: 12 } };
+  await open();
+  await act(async () => {
+    measureViewport({ nativeEvent: { layout: { y: 0, height: 500 } } });
+    measureMedia({ nativeEvent: { layout: { y: 100, height: 400 } } });
+    scroll({ nativeEvent: { contentOffset: { y: 280 } } });
+  });
+  expect(players).toHaveLength(0);
+  await tap(document.querySelector(`[data-testid="photo-${postId}"]`));
+  expect(scrollTo).toHaveBeenCalledWith({ y: 50, animated: false });
+  await act(async () => players[0].load());
+  expect(playing()).toHaveLength(1);
+  await act(async () => scroll({ nativeEvent: { contentOffset: { y: 510 } } }));
+  expect(players).toHaveLength(0);
 });
 
 test("the pill shows whether the author is followed, also when that changes elsewhere", async () => {

@@ -1,4 +1,6 @@
 import { SaveButton, ShareButton } from "@/feed/PostButtons";
+import { enough, shownPart } from "@/feed/active-video";
+import { postPadding } from "@/feed/home-layout";
 import { PostPhoto } from "@/feed/PostPhoto";
 import { showError } from "@/show-error";
 import type { Post } from "@/feed/posts";
@@ -52,12 +54,13 @@ export default function PostDetail() {
     <ProfilePager
       authorId={source}
       id={id}
-      renderPost={(postId, post) => (
+      renderPost={(postId, post, isSelected) => (
         <PostPage
           id={postId}
           // The member's own posts are usually loaded before the pager.
           initial={post ?? tiles.results.find((tile) => tile.id === postId)}
           fallback={fallback}
+          isSelected={isSelected}
         />
       )}
     />
@@ -69,6 +72,7 @@ function PostPage({
   section,
   initial,
   fallback,
+  isSelected = true,
 }: {
   /** Null when the link has no usable ID. */
   id: string | null;
@@ -76,6 +80,8 @@ function PostPage({
   initial?: Post;
   /** Where Back leads when the post was opened from a link. */
   fallback: Href;
+  /** False for one that's only a swipe away. */
+  isSelected?: boolean;
 }) {
   const { viewer } = useFeedSession();
   const live = useQuery(api.posts.get, id ? { id } : "skip");
@@ -88,6 +94,23 @@ function PostPage({
   const start = useRef(0);
   const offset = useRef(0);
   const viewport = useRef(0);
+  /** Where the photo or video is. */
+  const media = useRef({ top: 0, height: 0 });
+  const [isMediaShown, setMediaShown] = useState(section !== "comments");
+  function lookAtMedia() {
+    const view = { top: offset.current, height: viewport.current };
+    if (view.height && media.current.height)
+      setMediaShown(shownPart(media.current, view) >= enough);
+  }
+  function revealVideo() {
+    if (!isSelected || isMediaShown || !scroll.current) return;
+    // A partially visible play button can be tapped below the autoplay
+    // threshold. Centre the video, or show its top if the keyboard is up.
+    const { top, height } = media.current;
+    const y = Math.max(0, top - Math.max(0, viewport.current - height) / 2);
+    scroll.current.scrollTo({ y, animated: false });
+    setMediaShown(true);
+  }
   const positions = useRef(new Map<string, number>());
   const jump = useRef(section === "comments");
   const reveal = useRef<string | null>(null);
@@ -114,9 +137,7 @@ function PostPage({
             testID="close-post"
             hitSlop={10}
             onPress={() =>
-              router.canGoBack()
-                ? router.back()
-                : router.replace(fallback)
+              router.canGoBack() ? router.back() : router.replace(fallback)
             }
           >
             <SymbolView
@@ -147,6 +168,7 @@ function PostPage({
               ref={scroll}
               onScroll={(event) => {
                 offset.current = event.nativeEvent.contentOffset.y;
+                lookAtMedia();
               }}
               onLayout={({ nativeEvent: { layout } }) => {
                 // Keep the active thread in view when the composer or keyboard grows.
@@ -169,6 +191,7 @@ function PostPage({
                   }
                 }
                 viewport.current = layout.height;
+                lookAtMedia();
               }}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
@@ -191,9 +214,23 @@ function PostPage({
                     </Text>
                   </View>
                 </Pressable>
-                {!post.author.own && <FollowButton pill profile={post.author} />}
+                {!post.author.own && (
+                  <FollowButton pill profile={post.author} />
+                )}
               </View>
-              <PostPhoto post={post} />
+              <View
+                testID="post-media"
+                onLayout={({ nativeEvent: { layout } }) => {
+                  media.current = { top: layout.y, height: layout.height };
+                  lookAtMedia();
+                }}
+              >
+                <PostPhoto
+                  post={post}
+                  isActive={isSelected && isMediaShown}
+                  onActivate={revealVideo}
+                />
+              </View>
               <PostActions post={post} onComments={() => showComments()} />
               {!!post.caption && (
                 <Text style={styles.caption}>
@@ -239,25 +276,25 @@ function PostPage({
                     key={thread.id}
                     thread={thread}
                     renderRow={(row) => (
-                  <View
-                    key={row.id}
-                    onLayout={({ nativeEvent }) => {
-                      positions.current.set(row.id, nativeEvent.layout.y);
-                      if (reveal.current === row.id) {
-                        reveal.current = null;
-                        showRow(nativeEvent.layout.y);
-                      }
-                    }}
-                  >
-                    <CommentRow
-                      row={row}
-                      now={now}
-                      onReply={() =>
-                        composer.current?.start({ type: "reply", row })
-                      }
-                      onOptions={(y) => setMenu({ row, y })}
-                    />
-                  </View>
+                      <View
+                        key={row.id}
+                        onLayout={({ nativeEvent }) => {
+                          positions.current.set(row.id, nativeEvent.layout.y);
+                          if (reveal.current === row.id) {
+                            reveal.current = null;
+                            showRow(nativeEvent.layout.y);
+                          }
+                        }}
+                      >
+                        <CommentRow
+                          row={row}
+                          now={now}
+                          onReply={() =>
+                            composer.current?.start({ type: "reply", row })
+                          }
+                          onOptions={(y) => setMenu({ row, y })}
+                        />
+                      </View>
                     )}
                   />
                 ))}
@@ -362,7 +399,7 @@ const styles = StyleSheet.create({
     borderColor: "#dedfe5",
   },
   title: { fontSize: 21, fontWeight: "700", color: "#15141e" },
-  content: { paddingHorizontal: 10, paddingBottom: 24 },
+  content: { paddingHorizontal: postPadding, paddingBottom: 24 },
   authorRow: {
     flexDirection: "row",
     alignItems: "center",

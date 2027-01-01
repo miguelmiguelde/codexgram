@@ -16,16 +16,23 @@ import { type Likeable, usePostLike } from "./Likes";
 
 type Props = Pick<
   ViewProps,
-  "children" | "style" | "testID" | "accessibilityLabel" | "accessibilityHint"
+  | "children"
+  | "style"
+  | "testID"
+  | "accessibilityLabel"
+  | "accessibilityHint"
+  | "accessibilityValue"
 > & {
   post: Likeable;
   compact?: boolean;
+  kind?: "photo" | "video";
   onOpen: () => void;
 };
 
 export function PhotoGestures({
   post,
   compact,
+  kind = "photo",
   onOpen,
   children,
   ...props
@@ -76,7 +83,7 @@ export function PhotoGestures({
         accessibilityRole="button"
         accessibilityActions={[
           { name: "activate" },
-          { name: "like", label: "Like photo" },
+          { name: "like", label: `Like ${kind}` },
         ]}
         onAccessibilityAction={({ nativeEvent }) => {
           if (nativeEvent.actionName === "like") showLike();

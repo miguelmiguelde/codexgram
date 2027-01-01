@@ -1,4 +1,5 @@
 import { SymbolView } from "expo-symbols";
+import { VideoBadge } from "@/video/controls";
 import { MemberPhoto } from "@/photos/MemberPhoto";
 import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
@@ -27,7 +28,8 @@ export function PhotoCard({
           post={item}
           compact
           testID={`post-${item.id}`}
-          accessibilityLabel={`Open post by ${item.author.username}, ${item.caption}`}
+          kind={item.video && "video"}
+          accessibilityLabel={`Open ${item.video ? "video" : "post"} by ${item.author.username}, ${item.caption}`}
           onOpen={openPost}
           style={StyleSheet.absoluteFill}
         >
@@ -42,6 +44,11 @@ export function PhotoCard({
             style={StyleSheet.absoluteFill}
           />
         </PhotoGestures>
+        {item.video && (
+          <View pointerEvents="none" style={styles.length}>
+            <VideoBadge duration={item.video.duration} />
+          </View>
+        )}
         <Author
           compact
           profile={item.author}
@@ -97,6 +104,8 @@ const styles = StyleSheet.create({
     gap: 4,
     flexDirection: "row",
   },
+  // Below the author, who takes up the whole top.
+  length: { ...StyleSheet.absoluteFill, top: 36 },
   card: { flex: 1, maxWidth: "32.2%" },
   photo: {
     aspectRatio: 0.8,

@@ -1,10 +1,12 @@
 import { useFeedSession } from "@/feed/FeedSession";
 import { Avatar } from "@/feed/ProfileRow";
-import { isVideo, type Post } from "@/feed/posts";
+import type { Post } from "@/feed/posts";
 import type { Person } from "@/feed/profiles";
 import { api } from "../../convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
+import { VideoBadge } from "@/video/controls";
 import { MemberPhoto } from "@/photos/MemberPhoto";
+import { spokenLength } from "@/video/length";
 import { useLoadOnDemand } from "@/use-load-until";
 import { usePaginatedQuery } from "convex/react";
 import { router } from "expo-router";
@@ -71,6 +73,17 @@ function useSavedPosts(wanted: boolean) {
   return { ...saved, loadMore };
 }
 
+/** Their videos, also those behind many photos. Loaded once first wanted. */
+function useVideos(authorId: string | undefined, wanted: boolean) {
+  const [opened, setOpened] = useState(wanted);
+  if (wanted && !opened) setOpened(true);
+  return usePaginatedQuery(
+    api.videos.byAuthor,
+    authorId && (wanted || opened) ? { authorId } : "skip",
+    { initialNumItems: 30 },
+  );
+}
+
 /** The profile layout shared by the Profile tab and other members' profiles. */
 export function ProfileView({
   person,
@@ -90,14 +103,14 @@ export function ProfileView({
   const hasSaved = !!profile?.own && !!me?.sharesPosts;
   const isSaved = hasSaved && tab === "saved";
   const saved = useSavedPosts(isSaved);
-  const shown = isSaved
-    ? saved.results
-    : tab === "videos"
-      ? tiles.results.filter(isVideo)
-      : tiles.results;
+  const isVideos = tab === "videos";
+  // One from before videos has none.
+  const videos = useVideos(profile?.id, isVideos && !!me?.hasVideos);
+  const list = isVideos ? videos : tiles;
+  const shown = isSaved ? saved.results : list.results;
   const isLoading = isSaved
     ? saved.status !== "Exhausted"
-    : tiles.status === "LoadingFirstPage";
+    : list.status === "LoadingFirstPage" && (!isVideos || !!me?.hasVideos);
   return (
     <View style={styles.page}>
       <ScrollView
@@ -110,9 +123,8 @@ export function ProfileView({
             e.contentOffset.y -
             e.layoutMeasurement.height;
           if (isSaved && left < 600) saved.loadMore();
-          // Older photos would add nothing to Videos.
-          if (tab === "posts" && left < 600 && tiles.status === "CanLoadMore")
-            tiles.loadMore(30);
+          if (!isSaved && left < 600 && list.status === "CanLoadMore")
+            list.loadMore(30);
         }}
         contentContainerStyle={{
           paddingTop: Math.max(45 * s, clearStatusBar ? top : top - 20),
@@ -255,7 +267,11 @@ export function ProfileView({
               key={tile.id}
               testID={"profile-tile-" + tile.id}
               accessibilityRole="imagebutton"
-              accessibilityLabel={tile.caption || "View photo"}
+              accessibilityLabel={
+                tile.video
+                  ? `Video, ${spokenLength(tile.video.duration)}${tile.caption && `, ${tile.caption}`}`
+                  : tile.caption || "View photo"
+              }
               onPress={() =>
                 // By itself, because the others around it are by other people.
                 isSaved
@@ -276,6 +292,7 @@ export function ProfileView({
                 source={tile.thumbnail}
                 style={StyleSheet.absoluteFill}
               />
+              {tile.video && <VideoBadge duration={tile.video.duration} />}
             </Pressable>
           ))}
         </View>

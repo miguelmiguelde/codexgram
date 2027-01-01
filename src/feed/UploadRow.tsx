@@ -1,9 +1,13 @@
-import { Image } from "expo-image";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { isVideo } from "@/video/asset";
+import { LocalThumbnail } from "@/video/LocalMedia";
 import type { Upload } from "./publish-queue";
 
 type Props = {
-  upload: Pick<Upload, "photo" | "progress" | "error">;
+  upload: Pick<
+    Upload,
+    "photo" | "progress" | "error" | "isRefused" | "isCreating"
+  >;
   /** What it becomes. */
   kind?: "post" | "story";
   onRetry: () => void;
@@ -16,17 +20,19 @@ export function UploadRow({
   onRetry,
   onDiscard,
 }: Props) {
-  const { photo, progress, error } = upload;
+  const { photo, progress, error, isRefused, isCreating } = upload;
   return (
     <View style={styles.row} testID="upload-row">
-      <Image source={photo.uri} style={styles.photo} />
+      <LocalThumbnail photo={photo} style={styles.photo} />
       <View style={{ flex: 1, gap: 6 }}>
         <Text accessibilityLiveRegion="polite" style={styles.title}>
           {error
             ? `Couldn’t share your ${kind}`
             : progress < 1
               ? "Uploading…"
-              : "Finishing up…"}
+              : isVideo(photo) && !isCreating
+                ? "Preparing your video…"
+                : "Finishing up…"}
         </Text>
         {error ? (
           <Text style={styles.detail}>{error}</Text>
@@ -36,16 +42,29 @@ export function UploadRow({
           </View>
         )}
       </View>
+      {!error && !isCreating && (
+        <Pressable
+          testID="cancel-upload"
+          accessibilityRole="button"
+          accessibilityLabel={`Cancel sharing your ${kind}`}
+          hitSlop={12}
+          onPress={onDiscard}
+        >
+          <Text style={[styles.link, { color: "#606475" }]}>Cancel</Text>
+        </Pressable>
+      )}
       {error && (
         <>
-          <Pressable
-            testID="retry-upload"
-            accessibilityRole="button"
-            hitSlop={10}
-            onPress={onRetry}
-          >
-            <Text style={styles.link}>Retry</Text>
-          </Pressable>
+          {!isRefused && (
+            <Pressable
+              testID="retry-upload"
+              accessibilityRole="button"
+              hitSlop={10}
+              onPress={onRetry}
+            >
+              <Text style={styles.link}>Retry</Text>
+            </Pressable>
+          )}
           <Pressable
             testID="discard-upload"
             accessibilityRole="button"

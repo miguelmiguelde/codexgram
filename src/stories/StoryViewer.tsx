@@ -140,7 +140,7 @@ export function StoryViewer({ first, ...props }: Props) {
     >
       <StatusBar style="light" />
       {story && upcoming && (
-        // Loaded ahead, out of sight.
+        // Loaded ahead, out of sight. For a video it's the first frame.
         <MemberPhoto
           key={upcoming.id}
           source={upcoming.photo}

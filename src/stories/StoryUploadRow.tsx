@@ -1,7 +1,8 @@
 import { UploadRow } from "@/feed/UploadRow";
-import { Image } from "expo-image";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { canCancel, isStuck, type StoryBatch } from "./story-queue";
+import { isVideo, wordFor } from "@/video/asset";
+import { LocalThumbnail } from "@/video/LocalMedia";
+import { canCancel, canRetry, isStuck, type StoryBatch } from "./story-queue";
 
 type Props = {
   batch: StoryBatch;
@@ -16,7 +17,10 @@ export function StoryUploadRow({ batch, onRetry, onDiscard }: Props) {
   if (photos.length === 1)
     return (
       <UploadRow
-        upload={items[0]}
+        upload={{
+          ...items[0],
+          isCreating: items[0].status === "publishing",
+        }}
         kind="story"
         onRetry={onRetry}
         onDiscard={() => onDiscard()}
@@ -29,13 +33,14 @@ export function StoryUploadRow({ batch, onRetry, onDiscard }: Props) {
   const sent = items.reduce((sum, { progress }) => sum + progress, shared);
   const stuck = isStuck(batch);
   const isFinishing = !canCancel(batch);
+  const { one, many } = wordFor(photos);
   return (
     <View style={styles.row} testID="batch-row">
-      <Image source={first.photo.uri} style={styles.photo} />
+      <LocalThumbnail photo={first.photo} style={styles.photo} />
       <View style={styles.content}>
         <Text accessibilityLiveRegion="polite" style={styles.title}>
           {stuck
-            ? `Couldn’t share ${failed} of ${total} photos`
+            ? `Couldn’t share ${failed} of ${total} ${many}`
             : isFinishing
               ? "Finishing up…"
               : `Sharing ${shared + 1} of ${total}…`}
@@ -44,13 +49,13 @@ export function StoryUploadRow({ batch, onRetry, onDiscard }: Props) {
           <Text style={styles.detail}>
             {first.error}
             {waiting > 0 &&
-              ` ${waiting === 1 ? "The next photo is" : `The next ${waiting} photos are`} waiting for this one.`}
+              ` ${waiting === 1 ? `The next ${one} is` : `The next ${waiting} ${many} are`} waiting for this one.`}
           </Text>
         ) : (
           <View
             accessible
             accessibilityRole="progressbar"
-            accessibilityLabel="Sharing your photos"
+            accessibilityLabel={`Sharing your ${many}`}
             accessibilityValue={{
               min: 0,
               max: 100,
@@ -64,11 +69,13 @@ export function StoryUploadRow({ batch, onRetry, onDiscard }: Props) {
         <View style={styles.actions}>
           {stuck && (
             <>
-              <Action testID="batch-retry" label="Retry" onPress={onRetry} />
+              {canRetry(batch) && (
+                <Action testID="batch-retry" label="Retry" onPress={onRetry} />
+              )}
               {items.length > 1 && (
                 <Action
                   testID="batch-skip"
-                  label="Skip this photo"
+                  label={`Skip this ${isVideo(first.photo) ? "video" : "photo"}`}
                   onPress={() => onDiscard(first.key)}
                 />
               )}
@@ -78,7 +85,11 @@ export function StoryUploadRow({ batch, onRetry, onDiscard }: Props) {
             <Action
               testID="batch-cancel"
               label={stuck ? "Discard all" : "Cancel"}
-              hint={shared ? "Photos you already shared stay." : undefined}
+              hint={
+                shared
+                  ? `${many[0].toUpperCase()}${many.slice(1)} you already shared stay.`
+                  : undefined
+              }
               isQuiet
               onPress={() => onDiscard()}
             />

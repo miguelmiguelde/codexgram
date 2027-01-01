@@ -136,8 +136,10 @@ class File {
 }
 class Directory {
   uri: string;
-  constructor(...parts: string[]) {
-    this.uri = parts.join("/");
+  constructor(...parts: (string | { uri: string })[]) {
+    this.uri = parts
+      .map((part) => (typeof part === "string" ? part : part.uri))
+      .join("/");
   }
   list() {
     return [...phone.files.keys()]
@@ -158,7 +160,7 @@ export const fileSystem = {
   File,
   FileMode: { ReadOnly: "r" },
   Directory,
-  Paths: { cache: "file:///cache" },
+  Paths: { cache: { uri: "file:///cache" } },
 };
 
 export const imagePicker = {

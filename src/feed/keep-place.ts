@@ -1,9 +1,18 @@
+import { shownPart } from "./active-video";
+
 type Frame = { y: number; width: number; height: number };
 /** The part of a FlatList that's needed. */
 type List = {
   scrollToOffset: (to: { offset: number; animated?: boolean }) => void;
 };
 type Size = { width: number; height: number };
+
+/**
+ * iOS rounds a size that isn't whole differently in a layout than in a scroll,
+ * as in 775.66669 and 775.66667.
+ */
+const isSame = (a: Size, b: Size) =>
+  Math.abs(a.width - b.width) < 0.5 && Math.abs(a.height - b.height) < 0.5;
 
 /** How long it takes without any change for the new heights to be final. */
 const settling = 1000;
@@ -17,6 +26,7 @@ const top = 100;
  */
 export class KeepPlace {
   private frames = new Map<string, Frame>();
+  private videos = new Map<string, Pick<Frame, "y" | "height">>();
   private size?: Size;
   private cellWidth?: number;
   private offset = 0;
@@ -27,6 +37,32 @@ export class KeepPlace {
   private restoring?: ReturnType<typeof setTimeout>;
 
   private list: List | null = null;
+  private watcher?: () => void;
+
+  /** Tells whenever something else may be in view. Returns how to stop. */
+  watch(watcher: () => void) {
+    this.watcher = watcher;
+    return () => {
+      if (this.watcher === watcher) this.watcher = undefined;
+    };
+  }
+
+  /** The video inside its row. Either layout event can come first. */
+  measuredVideo(id: string, bounds: Pick<Frame, "y" | "height">) {
+    this.videos.set(id, bounds);
+    this.watcher?.();
+  }
+
+  /** How much of the actual video is visible, from 0 to 1. */
+  shown(id: string) {
+    const frame = this.frames.get(id);
+    const part = this.videos.get(id);
+    if (!frame || !part || !this.size) return 0;
+    return shownPart(
+      { top: frame.y + part.y, height: part.height },
+      { top: this.offset, height: this.size.height },
+    );
+  }
 
   /** For the list's `ref`. */
   attach(list: List | null) {
@@ -48,6 +84,7 @@ export class KeepPlace {
     this.size = { width, height };
     if (before) this.restore();
     else this.remember();
+    this.watcher?.();
   }
 
   /** A post's place in the list. It can arrive before the list's new size. */
@@ -58,16 +95,17 @@ export class KeepPlace {
     this.frames.set(id, frame);
     if (!this.restoring) this.remember();
     else if (id === this.middle?.id) this.restore();
+    this.watcher?.();
   }
 
   removed(id: string) {
     this.frames.delete(id);
+    if (this.videos.delete(id)) this.watcher?.();
   }
 
   scrolled(offset: number, { width, height }: Size) {
     // One at a new size is the list moving by itself.
-    if (this.size && (this.size.width !== width || this.size.height !== height))
-      return;
+    if (this.size && !isSame(this.size, { width, height })) return;
     if (this.restoring) {
       // So is this. It may correct its place too, after this already did. If it
       // stays where it is, as at the end of the list, that's as far as it goes.
@@ -78,6 +116,7 @@ export class KeepPlace {
     }
     this.offset = offset;
     this.remember();
+    this.watcher?.();
   }
 
   /** The member decides where to go from here. */
@@ -113,5 +152,6 @@ export class KeepPlace {
       frame.y + this.middle.part * frame.height - this.size.height / 2,
     );
     this.list?.scrollToOffset({ offset: this.offset, animated: false });
+    this.watcher?.();
   }
 }

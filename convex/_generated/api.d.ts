@@ -25,6 +25,8 @@ import type * as model_photos from "../model/photos.js";
 import type * as model_saves from "../model/saves.js";
 import type * as model_search from "../model/search.js";
 import type * as model_stories from "../model/stories.js";
+import type * as model_videoLimits from "../model/videoLimits.js";
+import type * as model_videos from "../model/videos.js";
 import type * as model_viewer from "../model/viewer.js";
 import type * as model_views from "../model/views.js";
 import type * as posts from "../posts.js";
@@ -32,6 +34,7 @@ import type * as presence from "../presence.js";
 import type * as profiles from "../profiles.js";
 import type * as saves from "../saves.js";
 import type * as stories from "../stories.js";
+import type * as videos from "../videos.js";
 
 import type {
   ApiFromModules,
@@ -57,6 +60,8 @@ declare const fullApi: ApiFromModules<{
   "model/saves": typeof model_saves;
   "model/search": typeof model_search;
   "model/stories": typeof model_stories;
+  "model/videoLimits": typeof model_videoLimits;
+  "model/videos": typeof model_videos;
   "model/viewer": typeof model_viewer;
   "model/views": typeof model_views;
   posts: typeof posts;
@@ -64,6 +69,7 @@ declare const fullApi: ApiFromModules<{
   profiles: typeof profiles;
   saves: typeof saves;
   stories: typeof stories;
+  videos: typeof videos;
 }>;
 
 /**

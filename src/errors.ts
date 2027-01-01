@@ -17,6 +17,10 @@ export function errorMessage(error: unknown): string {
 export const isPhotoExpired = (error: unknown) =>
   details(error)?.code === "photo_expired";
 
+/** This video can't be shared, so sending it again is no use. */
+export const isVideoRefused = (error: unknown) =>
+  details(error)?.code === "video_refused";
+
 /** Which uploads expired, or undefined if the server didn't say. */
 export const expiredPhotos = (error: unknown): string[] | undefined =>
   details(error)?.mediaIds;

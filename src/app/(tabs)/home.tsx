@@ -11,6 +11,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ComponentProps,
 } from "react";
@@ -28,6 +29,7 @@ import { PostCard } from "@/feed/PostCard";
 import { FeedSheet, type Sheet } from "@/feed/FeedSheet";
 import { homeLayout, widestColumn } from "@/feed/home-layout";
 import { KeepPlace } from "@/feed/keep-place";
+import { useActiveVideo } from "@/feed/use-active-video";
 import type { Post } from "@/feed/posts";
 import { ProfileRow } from "@/feed/ProfileRow";
 import { openProfile } from "@/feed/open-profile";
@@ -61,7 +63,8 @@ function Row({
 }
 
 export default function Home() {
-  const layout = homeLayout(useWindowDimensions().width);
+  const { width } = useWindowDimensions();
+  const layout = homeLayout(width);
   // What's left between the header and the tab bar. Nothing is guessed: posts
   // are only drawn once it's known.
   const [viewport, setViewport] = useState<number>();
@@ -85,6 +88,11 @@ export default function Home() {
   useClockWatch(stories.canEnd);
   const [place] = useState(() => new KeepPlace());
   useEffect(() => () => place.touched(), [place]);
+  const card = useMemo(
+    () => viewport !== undefined && { ...homeLayout(width), viewport },
+    [viewport, width],
+  );
+  const { active, choose } = useActiveVideo(posts, place);
   const now = useNow();
   const removePost = useMutation(api.posts.remove);
 
@@ -170,7 +178,7 @@ export default function Home() {
           place.resized(size);
         }}
       >
-        {viewport !== undefined && (
+        {card && (
           <PlaceContext value={place}>
             <FlatList
               ref={(list) => place.attach(list)}
@@ -222,7 +230,12 @@ export default function Home() {
                 <PostCard
                   post={item}
                   now={now}
-                  layout={{ ...layout, viewport }}
+                  layout={card}
+                  isActive={item.id === active}
+                  onVideoLayout={(bounds) =>
+                    place.measuredVideo(item.id, bounds)
+                  }
+                  onActivate={() => choose(item.id)}
                   onProfile={() => openProfile(item.author)}
                   onComments={() =>
                     router.push({
@@ -242,8 +255,8 @@ export default function Home() {
                 ) : (
                   <>
                     <Text style={styles.empty}>
-                      Your feed is empty. Share your first photo or follow
-                      someone to see theirs.
+                      Your feed is empty. Share your first photo or video, or
+                      follow someone to see theirs.
                     </Text>
                     <View style={{ marginHorizontal: 8 }}>
                       <Suggestions onSelect={openProfile} />

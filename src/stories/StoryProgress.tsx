@@ -26,6 +26,15 @@ type Props = {
 export function StoryProgress({ index, count, isRunning, onEnd }: Props) {
   // Not in the bar itself: that's another one once an earlier story is gone.
   const progress = useProgress(isRunning, onEnd);
+  return <StoryBars index={index} count={count} progress={progress} />;
+}
+
+/** The same for a video, which says itself how far it is. */
+export function StoryBars({
+  index,
+  count,
+  progress,
+}: Pick<Props, "index" | "count"> & { progress: SharedValue<number> }) {
   return (
     <View
       style={styles.bars}

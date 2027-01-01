@@ -4,6 +4,7 @@ import { timeAgo } from "@/feed/time-ago";
 import { Icon } from "@/Icon";
 import { useMemberPhoto } from "@/photos/MemberPhoto";
 import { showError } from "@/show-error";
+import { spokenLength } from "@/video/length";
 import { useMutation } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Image } from "expo-image";
@@ -22,6 +23,8 @@ import { api } from "../../convex/_generated/api";
 import { RoundButton } from "./RoundButton";
 import { useServerNow } from "./server-time";
 import { StoryProgress } from "./StoryProgress";
+import { StoryVideo } from "./StoryVideo";
+import { setSoundOff, useSoundOff } from "@/video/sound";
 import { StoryViewers } from "./StoryViewers";
 import { useIsInView, useScreenReader } from "./use-attention";
 
@@ -41,7 +44,10 @@ type Props = {
   onClose: () => void;
 };
 
-/** One story. Its time only runs while the photo is there to be looked at. */
+/**
+ * One story. Its time only runs while the photo or video is there to be looked
+ * at. A video has as much of it as it's long.
+ */
 export function StoryPage({
   author,
   story,
@@ -54,30 +60,44 @@ export function StoryPage({
   onPrevious,
   onClose,
 }: Props) {
-  const { id, photo: path, createdAt, seen: isSeen, views = 0 } = story;
+  const { id, photo: path, video, createdAt, seen: isSeen, views = 0 } = story;
   const insets = useSafeAreaInsets();
   const now = useServerNow();
   const photo = useMemberPhoto(path);
-  const [isLoaded, setLoaded] = useState(false);
+  const [isPhotoLoaded, setPhotoLoaded] = useState(false);
+  /** Whether the video itself is there. Before that it's its first frame. */
+  const [isVideoShown, setVideoShown] = useState(false);
+  const [hasVideoFailed, setVideoFailed] = useState(false);
+  const isLoaded = video ? isVideoShown : isPhotoLoaded;
+  const hasFailed = video ? hasVideoFailed : photo.failed;
+  const isSoundOff = useSoundOff();
   const [isHeld, setHeld] = useState(false);
   /** Something of this story's is open above it. */
   const [open, setOpen] = useState<"viewers" | "delete">();
   const isInView = useIsInView() && !isCovered;
   const isReadOut = useScreenReader();
-  const isRunning =
-    isLoaded && isInView && !isReadOut && !isPaused && !isHeld && !open;
+  // While the screen is being read out, a video waits to be started.
+  const [isAskedFor, setAskedFor] = useState(false);
+  const isStopped = isReadOut ? !video || !isAskedFor : isPaused;
+  const isWanted = isInView && !isStopped && !isHeld && !open;
+  const isRunning = isLoaded && isWanted;
 
   const markSeen = useMutation(api.stories.view);
+  const sentView = useRef(false);
   const remove = useMutation(api.stories.remove);
   useEffect(() => {
     // It can load, or its turn can come, while the app is in the background. It
     // stays unseen if this fails, and comes up again next time.
-    if (isLoaded && isInView && !isSeen) markSeen({ id }).catch(() => {});
+    if (!isLoaded || !isInView || isSeen || sentView.current) return;
+    sentView.current = true;
+    markSeen({ id }).catch(() => {
+      sentView.current = false;
+    });
   }, [isLoaded, isInView, isSeen, id, markSeen]);
 
   const isAnnounced = useRef(false);
   const age = timeAgo(createdAt, now);
-  const label = `${author.own ? "Your story" : `Story by ${author.username}`}, ${index + 1} of ${count}, ${age}`;
+  const label = `${author.own ? "Your story" : `Story by ${author.username}`}, ${index + 1} of ${count}, ${age}${video ? `, video, ${spokenLength(video.duration)}` : ""}`;
   useEffect(() => {
     if (!isReadOut) isAnnounced.current = false;
     // Once for each story, not as its age changes. But not before that's known,
@@ -114,7 +134,7 @@ export function StoryPage({
   };
   return (
     <View style={{ flex: 1 }}>
-      {!photo.failed && (
+      {!photo.failed && !hasVideoFailed && (
         <Image
           testID="story-photo"
           accessible
@@ -123,9 +143,30 @@ export function StoryPage({
           // Not kept on the phone, as it's only there for a day.
           cachePolicy="memory"
           contentFit="contain"
-          onLoad={() => setLoaded(true)}
+          onLoad={() => setPhotoLoaded(true)}
           onError={photo.onError}
           style={StyleSheet.absoluteFill}
+        />
+      )}
+      {video && !hasVideoFailed && (
+        <StoryVideo
+          source={video.path}
+          index={index}
+          count={count}
+          isWanted={isWanted}
+          onShown={() => setVideoShown(true)}
+          onFailed={() => {
+            setVideoShown(false);
+            setVideoFailed(true);
+          }}
+          onInterrupted={() => (isReadOut ? setAskedFor(false) : onPause(true))}
+          // Nothing moves on by itself while it's being read out.
+          onEnd={() => (isReadOut ? setAskedFor(false) : onNext())}
+          barStyle={{
+            top: insets.top + 8,
+            paddingLeft: insets.left + 12,
+            paddingRight: insets.right + 12,
+          }}
         />
       )}
       <View style={styles.zones}>
@@ -144,15 +185,18 @@ export function StoryPage({
           style={{ flex: 2 }}
         />
       </View>
-      {(photo.failed || !isLoaded) && (
+      {(hasFailed || !isLoaded) && (
         <View style={styles.center} pointerEvents="box-none">
-          {photo.failed ? (
+          {hasFailed ? (
             <>
               <Text style={styles.message}>Couldn’t load this story.</Text>
               <Pressable
                 testID="story-retry"
                 accessibilityRole="button"
-                onPress={photo.retry}
+                onPress={() => {
+                  if (photo.failed) photo.retry();
+                  setVideoFailed(false);
+                }}
                 style={styles.retry}
               >
                 <Text style={styles.retryLabel}>Try again</Text>
@@ -174,12 +218,17 @@ export function StoryPage({
           },
         ]}
       >
-        <StoryProgress
-          index={index}
-          count={count}
-          isRunning={isRunning}
-          onEnd={onNext}
-        />
+        {video ? (
+          // Its own are in the same place.
+          <View style={styles.noBars} />
+        ) : (
+          <StoryProgress
+            index={index}
+            count={count}
+            isRunning={isRunning}
+            onEnd={onNext}
+          />
+        )}
         <View style={styles.row} pointerEvents="box-none">
           <Pressable
             testID="story-author"
@@ -204,12 +253,22 @@ export function StoryPage({
               </Text>
             </View>
           </Pressable>
-          {!isReadOut && (
+          {video && (
+            <RoundButton
+              testID="story-sound"
+              label={isSoundOff ? "Turn sound on" : "Turn sound off"}
+              icon={isSoundOff ? "muted" : "sound"}
+              onPress={() => setSoundOff(!isSoundOff)}
+            />
+          )}
+          {(!isReadOut || video) && (
             <RoundButton
               testID="story-pause"
-              label={isPaused ? "Play story" : "Pause story"}
-              icon={isPaused ? "play" : "pause"}
-              onPress={() => onPause(!isPaused)}
+              label={isStopped ? "Play story" : "Pause story"}
+              icon={isStopped ? "play" : "pause"}
+              onPress={() =>
+                isReadOut ? setAskedFor(isStopped) : onPause(!isPaused)
+              }
             />
           )}
           <RoundButton
@@ -275,6 +334,7 @@ const styles = StyleSheet.create({
   retry: { minHeight: 44, justifyContent: "center", paddingHorizontal: 16 },
   retryLabel: { color: "#aaa5ff", fontSize: 16, fontWeight: "700" },
   top: { width: "100%", maxWidth: 640, alignSelf: "center", gap: 8 },
+  noBars: { height: 3 },
   row: { flexDirection: "row", alignItems: "center", gap: 10 },
   author: {
     flex: 1,

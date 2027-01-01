@@ -3,7 +3,8 @@ import { router } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { currentChoice, isRecoveryPutOff, type Choice } from "./picker-lock";
-import { recoverPhoto, takeRecovered, type Photo } from "./picker";
+import { videoProblem } from "@/video/asset";
+import { recoverPhoto, takeRecovered, usable, type Photo } from "./picker";
 import type { Interrupted } from "./picker-purpose";
 
 export type Recovered = Interrupted;
@@ -43,6 +44,22 @@ export function useRecoveredPhoto(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let pause = 2500;
+    /**
+     * Leaves out videos that can't be shared, as for any other choice, and says
+     * so. Null if nothing else was chosen.
+     */
+    async function check(found: Recovered | null) {
+      if (!found || !current || holds.current) return found;
+      if (!found.photos.some(videoProblem)) return found;
+      // First, or it would be told once more if the app closes during this.
+      if (found.photos.every(videoProblem))
+        await takeRecovered(found.id).catch(() => {});
+      const photos = await usable(found.photos);
+      if (photos.length) return { ...found, photos };
+      // An earlier restart may have left another.
+      postponed.current ??= { interrupted: null };
+      return null;
+    }
     async function search(interrupted: Choice) {
       if (!current) return;
       if (busy.current || holds.current) {
@@ -50,9 +67,9 @@ export function useRecoveredPhoto(
         return;
       }
       busy.current = true;
-      const found = await recoverPhoto(userId!, interrupted, delivered).catch(
-        () => null,
-      );
+      const found = await recoverPhoto(userId!, interrupted, delivered)
+        .then(check)
+        .catch(() => null);
       if (!found || !current || holds.current) {
         busy.current = false;
         if (found) {
@@ -77,7 +94,10 @@ export function useRecoveredPhoto(
       // nothing to show without a photo.
       if (found.isLost && purpose.kind !== "chat") {
         Alert.alert(
-          "Your photo wasn’t added",
+          // It can't be told any more which of the two it was.
+          purpose.kind === "avatar"
+            ? "Your photo wasn’t added"
+            : "Your photo or video wasn’t added",
           "Android closed Codexgram while you were choosing it, and it couldn’t be read after that. Please choose it again.",
         );
         await takeRecovered(id).catch(() => {});

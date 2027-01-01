@@ -131,6 +131,10 @@ vi.mock("react-native", async () => {
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 24, left: 0, right: 0, bottom: 24 }),
 }));
+vi.mock("@/video/LocalMedia", () => ({
+  LocalVideo: () => null,
+  useCover: () => {},
+}));
 vi.mock("expo-image", () => ({ Image: () => null }));
 
 let root: { render: (node: ReactNode) => void; unmount: () => void };

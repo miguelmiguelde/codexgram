@@ -17,6 +17,9 @@ export function homeLayout(windowWidth: number) {
   };
 }
 
+/** Above a photo in its card on Home, for its author. Not scaled yet. */
+export const cardHeader = 71;
+
 /** With the height the feed really has, between the header and the tab bar. */
 export type HomeLayout = ReturnType<typeof homeLayout> & { viewport: number };
 
@@ -64,4 +67,24 @@ export function photoFrame(
       borderRadius: corner(Math.min(height, height * ratio)),
     },
   };
+}
+
+/** The empty space at each side of the Post screen. */
+export const postPadding = 10;
+
+/**
+ * The size of a video on the Post screen: as wide as the page, unless not all of
+ * it would be in view then. In numbers, as Android gets the height wrong if it
+ * has to combine a shape with a greatest width.
+ */
+export function videoSize(
+  shape: Shape,
+  window: { width: number; height: number },
+) {
+  const ratio = photoRatio(shape);
+  const width = Math.min(
+    window.width - 2 * postPadding,
+    window.height * 0.78 * ratio,
+  );
+  return { width, height: width / ratio };
 }

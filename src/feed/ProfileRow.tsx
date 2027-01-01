@@ -140,7 +140,7 @@ function YourStory({ stories }: { stories: StripStories }) {
       <Pressable
         testID="own-story"
         accessibilityRole="button"
-        accessibilityLabel={`Your story, ${own} ${own === 1 ? "photo" : "photos"}`}
+        accessibilityLabel={`Your story, ${own} ${own === 1 ? "photo or video" : "photos or videos"}`}
         onPress={() => open(id)}
         style={({ pressed }) => [styles.own, pressed && { opacity: 0.7 }]}
       >

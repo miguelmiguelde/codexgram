@@ -1,3 +1,4 @@
+import { dropCopy } from "@/video/local";
 import { useMutation } from "convex/react";
 import { useState, useSyncExternalStore } from "react";
 import { api } from "../../convex/_generated/api";
@@ -8,13 +9,16 @@ import { usePhotoUpload } from "./use-photo-upload";
 export function usePublishing() {
   const { send, verify } = usePhotoUpload();
   const create = useMutation(api.posts.create);
+  const abandon = useMutation(api.media.abandon);
   const [queue] = useState(
     () =>
       new PublishQueue({
-        upload: (photo, onProgress) =>
-          send(photo, { purpose: "post" }, onProgress),
+        upload: (photo, onProgress, signal) =>
+          send(photo, { purpose: "post" }, onProgress, signal),
         verify,
         create,
+        abandon: (mediaId) => abandon({ mediaIds: [mediaId] }),
+        onGone: dropCopy,
       }),
   );
   const uploads = useSyncExternalStore(queue.subscribe, queue.getItems);

@@ -14,7 +14,8 @@
     "android": {
       "package": "com.anonymous.codexgram",
       "blockedPermissions": [
-        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.RECORD_AUDIO"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
@@ -42,19 +43,20 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Codexgram uses your photos when you choose one to share.",
-          "cameraPermission": "Codexgram uses your camera when you take a photo to share.",
-          "microphonePermission": false
+          "photosPermission": "Codexgram uses your photos and videos when you choose one to share.",
+          "cameraPermission": "Codexgram uses your camera when you take a photo or video to share.",
+          "microphonePermission": "Codexgram uses your microphone for the sound of videos you record."
         }
       ],
       [
         "expo-media-library",
         {
-          "photosPermission": "Codexgram uses your photos when you choose one to share.",
+          "photosPermission": "Codexgram uses your photos and videos when you choose one to share.",
           "savePhotosPermission": "Codexgram adds a chat photo to your gallery when you save it.",
           "granularPermissions": []
         }
-      ]
+      ],
+      "expo-video"
     ],
     "experiments": {
       "typedRoutes": true,

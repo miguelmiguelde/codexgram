@@ -11,8 +11,10 @@ import {
   mutation,
   query,
   type MutationCtx,
+  type QueryCtx,
 } from "./_generated/server";
 import { attach, discardUnused, photoPlaces } from "./media";
+import { videoDeliveryUrl } from "./model/cloudinary";
 import { photoExpired } from "./model/errors";
 import { limit, maxFollowing } from "./model/limits";
 import { maxStories, storyLifetime } from "./model/photos";
@@ -23,8 +25,9 @@ import {
   findViewCount,
   isOver,
 } from "./model/stories";
+import { findVideo } from "./model/videos";
 import { getViewer, requireViewer } from "./model/viewer";
-import { profileView, viewsFor } from "./model/views";
+import { profileView, videoView, viewsFor } from "./model/views";
 
 // Convex allows 4,096 index ranges in one query. Looking for stories takes 1 for
 // each followed member, and showing those who have any up to 4 more.
@@ -134,6 +137,8 @@ export const byAuthor = query({
         v.object({
           id: v.id("stories"),
           photo: v.string(),
+          /** Only there for a video. `photo` is its first frame then. */
+          video: v.optional(videoView),
           createdAt: v.number(),
           expiresAt: v.number(),
           /** By this member. Always true for their own. */
@@ -157,14 +162,23 @@ export const byAuthor = query({
     ]);
     if (!author || !rows.length) return null;
     const stories = await Promise.all(
-      rows.map(async ({ _id, _creationTime, expiresAt }) => ({
-        id: _id,
-        photo: `/story-photos/${_id}/full`,
-        createdAt: _creationTime,
-        expiresAt,
-        seen: own || (await findStoryView(ctx, _id, viewer._id)) !== null,
-        ...(own && { views: (await findViewCount(ctx, _id))?.views ?? 0 }),
-      })),
+      rows.map(async ({ _id, _creationTime, mediaId, expiresAt }) => {
+        const video = await findVideo(ctx, mediaId);
+        return {
+          id: _id,
+          photo: `/story-photos/${_id}/full`,
+          ...(video && {
+            video: {
+              path: `/story-videos/${_id}`,
+              duration: video.duration ?? 0,
+            },
+          }),
+          createdAt: _creationTime,
+          expiresAt,
+          seen: own || (await findStoryView(ctx, _id, viewer._id)) !== null,
+          ...(own && { views: (await findViewCount(ctx, _id))?.views ?? 0 }),
+        };
+      }),
     );
     return { author, stories };
   },
@@ -203,9 +217,9 @@ export const viewers = query({
 });
 
 /**
- * Publishes a verified photo for a day. A phone that doesn't know whether that
+ * Publishes a verified photo or video for a day. A phone that doesn't know whether that
  * worked asks again with the same `clientId`, which never makes a second story,
- * not even with another copy of the photo or after the first was deleted.
+ * not even with another copy of it or after the first was deleted.
  */
 export const publish = mutation({
   args: { mediaId: v.id("media"), clientId: v.string() },
@@ -226,7 +240,9 @@ export const publish = mutation({
     if (media.status === "attached")
       throw new ConvexError("That photo can’t be used.");
     if (media.status !== "ready")
-      throw new ConvexError("The photo didn’t finish uploading.");
+      throw new ConvexError(
+        `The ${(await findVideo(ctx, mediaId)) ? "video" : "photo"} didn’t finish uploading.`,
+      );
     const now = Date.now();
     const active = await activeStories(ctx, viewer._id, now).take(maxStories);
     if (active.length >= maxStories)
@@ -316,7 +332,7 @@ export const remove = mutation({
   },
 });
 
-/** Removes a story and its photo now, and its views in batches. */
+/** Removes a story and its photo or video now, and its views in batches. */
 async function end(ctx: MutationCtx, { _id, mediaId }: Doc<"stories">) {
   await ctx.db.delete("stories", _id);
   const count = await findViewCount(ctx, _id);
@@ -388,13 +404,30 @@ export const photoUrl = internalQuery({
   // The ID comes from a URL, so it may not be a valid one.
   args: { id: v.string(), now: v.number() },
   returns: v.array(v.string()),
-  handler: async (ctx, { now, ...args }) => {
-    const viewer = await getViewer(ctx);
-    const id = ctx.db.normalizeId("stories", args.id);
-    const story = viewer && id && (await ctx.db.get("stories", id));
-    if (!story || isOver(story, now)) return [];
-    if (!(await canSeeStories(ctx, viewer._id, story.authorId))) return [];
-    const media = await ctx.db.get("media", story.mediaId);
+  handler: async (ctx, { id, now }) => {
+    const media = await findShown(ctx, id, now);
     return media ? await photoPlaces(ctx, media, "full") : [];
   },
 });
+
+/** Where a story's video is, or null. By the same rules as `photoUrl`. */
+export const videoUrl = internalQuery({
+  args: { id: v.string(), now: v.number() },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, { id, now }) => {
+    const media = await findShown(ctx, id, now);
+    return media && (await findVideo(ctx, media._id))
+      ? await videoDeliveryUrl(media._id, media.version, "playback")
+      : null;
+  },
+});
+
+/** What a story shows, if the caller may see it. */
+async function findShown(ctx: QueryCtx, storyId: string, now: number) {
+  const viewer = await getViewer(ctx);
+  const id = ctx.db.normalizeId("stories", storyId);
+  const story = viewer && id && (await ctx.db.get("stories", id));
+  if (!story || isOver(story, now)) return null;
+  if (!(await canSeeStories(ctx, viewer._id, story.authorId))) return null;
+  return await ctx.db.get("media", story.mediaId);
+}
