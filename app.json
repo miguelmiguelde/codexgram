@@ -7,6 +7,12 @@
     "icon": "./assets/images/icon.png",
     "scheme": "codexgram",
     "userInterfaceStyle": "automatic",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/c171d934-7e5c-425a-8262-f84747edb7c5"
+    },
     "ios": {
       "icon": "./assets/expo.icon",
       "bundleIdentifier": "com.anonymous.codexgram"
