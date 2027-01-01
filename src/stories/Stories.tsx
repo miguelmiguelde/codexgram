@@ -3,7 +3,14 @@ import { useFeedSession } from "@/feed/FeedSession";
 import type { Person, Profile } from "@/feed/profiles";
 import { usePhotoUpload } from "@/feed/use-photo-upload";
 import { useNotice } from "@/Notice";
-import { pickPhotos, takePhoto, type Photo } from "@/photos/picker";
+import {
+  pickMedia,
+  pickPhotos,
+  recordVideo,
+  takePhoto,
+  type Photo,
+} from "@/photos/picker";
+import { dropCopy } from "@/video/local";
 import { Alert } from "@/alert";
 import { useUser } from "@clerk/expo";
 import { useMutation, useQuery } from "convex/react";
@@ -82,6 +89,7 @@ function useStoriesState() {
       abandon: (mediaIds) => abandon({ mediaIds }),
       onDone: (count) =>
         notify(count === 1 ? "Story shared" : `${count} stories shared`),
+      onGone: dropCopy,
     });
   });
   const uploads = useSyncExternalStore(queue.subscribe, queue.getBatches);
@@ -106,12 +114,15 @@ function useStoriesState() {
   // One that Android interrupted. It stays stored until it's shared or not.
   const left = recovered?.purpose.kind === "story" ? recovered : undefined;
   const purpose = { kind: "story", userId } as const;
-  async function fromCamera() {
-    const photo = await takePhoto(purpose);
+  // One from before videos only takes photos.
+  const hasVideos = !!me?.hasVideos;
+  async function fromCamera(take: typeof takePhoto | typeof recordVideo) {
+    const photo = await take(purpose);
     if (photo) setChosen([photo]);
   }
   async function fromGallery(limit: number) {
-    const photos = (await pickPhotos(purpose, limit)).slice(0, limit);
+    const pick = hasVideos ? pickMedia : pickPhotos;
+    const photos = (await pick(purpose, limit)).slice(0, limit);
     if (photos.length) setChosen(photos);
   }
   function endPreview() {
@@ -144,8 +155,17 @@ function useStoriesState() {
           {
             testID: "story-camera",
             label: "Take a photo",
-            onPress: fromCamera,
+            onPress: () => fromCamera(takePhoto),
           },
+          ...(hasVideos
+            ? [
+                {
+                  testID: "story-record",
+                  label: "Record a video",
+                  onPress: () => fromCamera(recordVideo),
+                },
+              ]
+            : []),
           {
             testID: "story-gallery",
             label:
@@ -171,8 +191,14 @@ function useStoriesState() {
       : chosen
         ? { id: "chosen", photos: chosen }
         : left,
-    cancel: endPreview,
+    cancel() {
+      (chosen ?? left?.photos)?.forEach(dropCopy);
+      endPreview();
+    },
     share(photos: readonly Photo[]) {
+      // Those that were removed from the preview.
+      for (const photo of chosen ?? left?.photos ?? [])
+        if (!photos.includes(photo)) dropCopy(photo);
       queue.publish(photos);
       endPreview();
       // It shows the upload's progress.

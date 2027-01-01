@@ -2,7 +2,7 @@
 import { act, useEffect, type ReactNode } from "react";
 // @ts-expect-error The app itself has no use for its types.
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EditProfileButton } from "@/account/EditProfileButton";
 import { FeedSessionProvider, useFeedSession } from "@/feed/FeedSession";
 import type { Photo, PickerPurpose } from "@/photos/picker";
@@ -30,6 +30,7 @@ vi.mock("react-native", async () =>
 vi.mock("expo-secure-store", async () => (await import("./phone")).secureStore);
 vi.mock("expo-file-system", async () => (await import("./phone")).fileSystem);
 vi.mock("expo-image-picker", async () => (await import("./phone")).imagePicker);
+vi.mock("@/chat/ActionMenu", () => ({ ActionMenu: () => null }));
 vi.mock("expo-image", () => ({ Image: () => null }));
 const navigate = vi.fn();
 vi.mock("expo-router", () => ({
@@ -82,8 +83,16 @@ vi.mock("@/account/EditProfile", () => ({
 /** Takes what's recovered for a chat, as its screen does. */
 let hasChat = true;
 let inChat: string[] = [];
+/** What a recovered story has. Its preview has tests of its own. */
+let inStory: string[] = [];
 function Chat() {
   const { recovered, takeRecovered } = useFeedSession();
+  useEffect(() => {
+    inStory =
+      recovered?.purpose.kind === "story"
+        ? recovered.photos.map(({ uri }) => uri)
+        : [];
+  });
   const purpose = recovered?.purpose;
   const to = purpose?.kind === "chat" ? purpose.to : undefined;
   useEffect(() => {
@@ -234,15 +243,18 @@ test("a second chat waits until the first has its message", async () => {
   expect(navigate.mock.calls).toEqual([[toChat("cat")], [toChat("bob")]]);
 });
 
-test.each(["post", "avatar"] as const)(
+test.each([
+  ["post", "Your photo or video wasn’t added"],
+  ["avatar", "Your photo wasn’t added"],
+] as const)(
   "a photo for a %s that couldn't be read is asked for again, once",
-  async (kind) => {
+  async (kind, title) => {
     await interrupted(chat("bob"), { kind, userId: "u1" });
     phone.unreadable = "thrown";
     await start();
     await pass(1);
     expect(alert.mock.calls).toEqual([
-      ["Your photo wasn’t added", expect.stringContaining("choose it again")],
+      [title, expect.stringContaining("choose it again")],
     ]);
     // No editor without a photo, and the chat isn't kept waiting.
     expect(find("post-sheet")).toBe(null);
@@ -253,6 +265,122 @@ test.each(["post", "avatar"] as const)(
     expect(phone.secure.size).toBe(0);
   },
 );
+
+describe("recovered videos", () => {
+  const clip = (name: string, more: Partial<Photo> = {}) => {
+    const uri = `file:///cache/ImagePicker/${name}.mp4`;
+    phone.files.set(uri, { text: name, modifiedAt: Date.now() });
+    return {
+      uri,
+      width: 9,
+      height: 16,
+      type: "video",
+      duration: 10_000,
+      fileSize: 5_000_000,
+      ...more,
+    } as Photo;
+  };
+  const videos = () =>
+    [...phone.files.keys()].filter((uri) => uri.endsWith(".mp4"));
+  const read = () =>
+    act(async () => alert.mock.lastCall![2][0].onPress() as void);
+  const post: PickerPurpose = { kind: "post", userId: "u1" };
+  const story: PickerPurpose = { kind: "story", userId: "u1" };
+
+  test.each([
+    ["long", { duration: 61_000 }, "60 seconds"],
+    ["large", { fileSize: 101 * 1024 * 1024 }, "100 MB"],
+  ])("one that's too %s isn't opened, and is deleted", async (_, more, why) => {
+    await interrupted(post);
+    phone.pending = { assets: [clip("bad", more)] };
+    await start();
+    await pass(1);
+    expect(alert).toHaveBeenCalledExactlyOnceWith(
+      "Your video wasn’t added",
+      expect.stringContaining(why),
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(videos()).toEqual([]);
+    await read();
+    await pass(1);
+    expect(find("post-sheet")).toBe(null);
+    await comeBack();
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(phone.secure.size).toBe(0);
+  });
+
+  test("one that's fine is opened, and kept", async () => {
+    await interrupted(post);
+    const good = clip("good");
+    phone.pending = { assets: [good] };
+    await start();
+    await pass(1);
+    expect(alert).not.toHaveBeenCalled();
+    expect(find("post-sheet")!.dataset.uri).toBe(good.uri);
+    expect(videos()).toEqual([good.uri]);
+    await tap("post-close");
+    expect(videos()).toEqual([]);
+  });
+
+  test("the rest of a story is opened once it's told what was left out", async () => {
+    await interrupted(story);
+    const good = clip("good");
+    const still = photo("still");
+    phone.pending = {
+      assets: [clip("bad", { duration: 90_000 }), good, still],
+    };
+    await start();
+    await pass(1);
+    expect(navigate).not.toHaveBeenCalled();
+    await read();
+    await pass(1);
+    expect(navigate.mock.calls).toEqual([["/home"]]);
+    expect(inStory).toEqual([good.uri, still.uri]);
+    expect(videos()).toEqual([good.uri]);
+  });
+
+  test("a chat isn't kept waiting by one that can't be used", async () => {
+    await interrupted(chat("bob"), post);
+    phone.pending = { assets: [clip("bad", { duration: 90_000 })] };
+    await start();
+    await pass(1);
+    expect(navigate).not.toHaveBeenCalled();
+    await read();
+    await pass(1);
+    expect(navigate.mock.calls).toEqual([[toChat("bob")]]);
+  });
+
+  test("one that's replaced before anyone saw it is deleted", async () => {
+    await interrupted(story);
+    phone.pending = { assets: [clip("old")] };
+    vi.resetModules();
+    const picker = await import("@/photos/picker");
+    phone.gallery.mockClear();
+    void picker.pickPhotos(story, 1);
+    await vi.waitFor(() => expect(phone.gallery).toHaveBeenCalledTimes(1));
+    const good = clip("new");
+    phone.pending = { assets: [good] };
+    await start();
+    await pass(1);
+    expect(inStory).toEqual([good.uri]);
+    expect(videos()).toEqual([good.uri]);
+  });
+
+  test("none are left after signing out", async () => {
+    await interrupted(story);
+    phone.pending = { assets: [clip("old")] };
+    vi.resetModules();
+    const picker = await import("@/photos/picker");
+    phone.gallery.mockClear();
+    void picker.pickPhotos(story, 1);
+    await vi.waitFor(() => expect(phone.gallery).toHaveBeenCalledTimes(1));
+    expect(videos()).toHaveLength(1);
+    phone.pending = null;
+    await picker.forgetPicker();
+    expect(videos()).toEqual([]);
+  });
+});
 
 test.each([
   ["post", "post-sheet", "post-close"],

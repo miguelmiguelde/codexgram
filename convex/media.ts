@@ -15,14 +15,18 @@ import {
   chatPublicIdFor,
   credentials,
   deliveryUrl,
+  isVideoFile,
   movedPublicIdFor,
   publicIdFor,
   sign,
+  videoDeliveryUrl,
+  videoPublicIdFor,
 } from "./model/cloudinary";
 import { photoExpired } from "./model/errors";
 import { areMutual } from "./model/follows";
 import { maxPhotos } from "./model/photos";
 import { limit, limitEveryone } from "./model/limits";
+import { findVideo } from "./model/videos";
 import { getViewer, requireViewer } from "./model/viewer";
 import { mediaPurpose } from "./schema";
 
@@ -32,7 +36,7 @@ const MINUTE = 60 * 1000;
 // that takes longer is still found: see `openMoves`.
 const moving = 2 * MINUTE;
 
-const findUpload = (ctx: QueryCtx, mediaId: Id<"media">) =>
+export const findUpload = (ctx: QueryCtx, mediaId: Id<"media">) =>
   ctx.db
     .query("uploads")
     .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
@@ -148,45 +152,73 @@ export const authorizeUpload = mutation({
       throw new ConvexError(
         "You can message each other once you both follow each other.",
       );
-    const { cloud, key, secret } = credentials();
+    // Before anything is counted.
+    credentials();
     await limit(ctx, "upload", viewer._id);
     await limitEveryone(ctx, "allUploads");
-    const mediaId = await ctx.db.insert("media", {
-      ownerId: viewer._id,
-      purpose,
-      status: "pending",
-    });
-    await ctx.db.insert("uploads", {
-      mediaId,
-      recipientId: purpose === "message" ? to : undefined,
-      attempts: 0,
-      nextCheckAt: 0,
-      checkingUntil: 0,
-    });
-    // Abandoned uploads are removed after a day.
-    await ctx.scheduler.runAfter(DAY, internal.media.expire, { mediaId });
-    const params = {
-      allowed_formats: "jpg,png,webp,heic,heif",
-      overwrite: "false",
-      public_id: publicIdFor(mediaId),
-      timestamp: String(Math.floor(Date.now() / 1000)),
-      // Resize before storing, which also drops location metadata.
-      transformation: "c_limit,h_2048,w_2048",
-      type: "authenticated",
-    };
+    const mediaId = await reserveUpload(ctx, viewer._id, purpose, to);
     return {
       mediaId,
-      url: `https://api.cloudinary.com/v1_1/${cloud}/image/upload`,
-      fields: {
-        ...params,
-        api_key: key,
-        signature: await sign(params, secret),
-      },
+      ...(await signUpload("image", {
+        allowed_formats: "jpg,png,webp,heic,heif",
+        public_id: publicIdFor(mediaId),
+        // Resize before storing, which also drops location metadata.
+        transformation: "c_limit,h_2048,w_2048",
+      })),
     };
   },
 });
 
-/** Marks a photo as used by a post, story, profile or message, so it never expires. */
+/** The records of an upload that's about to begin. */
+export async function reserveUpload(
+  ctx: MutationCtx,
+  ownerId: Id<"profiles">,
+  purpose: Doc<"media">["purpose"],
+  to?: Id<"profiles">,
+) {
+  const mediaId = await ctx.db.insert("media", {
+    ownerId,
+    purpose,
+    status: "pending",
+  });
+  await ctx.db.insert("uploads", {
+    mediaId,
+    recipientId: purpose === "message" ? to : undefined,
+    attempts: 0,
+    nextCheckAt: 0,
+    checkingUntil: 0,
+  });
+  // Abandoned uploads are removed after a day.
+  await ctx.scheduler.runAfter(DAY, internal.media.expire, { mediaId });
+  return mediaId;
+}
+
+/** What the phone has to send along with the file. */
+export async function signUpload(
+  type: "image" | "video",
+  options: Record<string, string>,
+) {
+  const { cloud, key, secret } = credentials();
+  const params = {
+    ...options,
+    overwrite: "false",
+    timestamp: String(Math.floor(Date.now() / 1000)),
+    type: "authenticated",
+  };
+  return {
+    url: `https://api.cloudinary.com/v1_1/${cloud}/${type}/upload`,
+    fields: {
+      ...params,
+      api_key: key,
+      signature: await sign(params, secret),
+    } as Record<string, string>,
+  };
+}
+
+/**
+ * Marks a photo or video as used by a post, story, profile or message, so it
+ * never expires.
+ */
 export async function attach(ctx: MutationCtx, mediaId: Id<"media">) {
   await ctx.db.patch("media", mediaId, { status: "attached" });
   const upload = await findUpload(ctx, mediaId);
@@ -319,8 +351,10 @@ export const startCheck = internalMutation({
   },
 });
 
-const waitText = (ms: number) =>
-  ms > MINUTE ? "a few minutes" : `${Math.max(2, Math.ceil(ms / 1000))} seconds`;
+export const waitText = (ms: number) =>
+  ms > MINUTE
+    ? "a few minutes"
+    : `${Math.max(2, Math.ceil(ms / 1000))} seconds`;
 
 export const failCheck = internalMutation({
   args: {
@@ -359,7 +393,7 @@ export const failCheck = internalMutation({
 });
 
 /** Cloudinary usually answers in a second. Never outlive the reservation. */
-async function request(url: string, init: RequestInit) {
+export async function request(url: string, init: RequestInit) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20_000);
   try {
@@ -369,18 +403,22 @@ async function request(url: string, init: RequestInit) {
   }
 }
 
-function lookUp(publicId: string) {
+export function lookUp(publicId: string) {
   const { cloud, key, secret } = credentials();
-  return request(
-    `https://api.cloudinary.com/v1_1/${cloud}/resources/image/authenticated/${publicId}`,
-    { headers: { Authorization: `Basic ${btoa(`${key}:${secret}`)}` } },
-  );
+  const path = isVideoFile(publicId)
+    ? // It leaves out how long a video is unless it's asked for the rest too.
+      `video/authenticated/${publicId}?media_metadata=true`
+    : `image/authenticated/${publicId}`;
+  return request(`https://api.cloudinary.com/v1_1/${cloud}/resources/${path}`, {
+    headers: { Authorization: `Basic ${btoa(`${key}:${secret}`)}` },
+  });
 }
 
-/** Calls a signed Cloudinary method on an authenticated image. */
+/** Calls a signed Cloudinary method on an authenticated image or video. */
 async function manage(
   method: "rename" | "destroy",
   options: Record<string, string>,
+  type: "image" | "video" = "image",
 ) {
   const { cloud, key, secret } = credentials();
   const params = {
@@ -389,7 +427,7 @@ async function manage(
     timestamp: String(Math.floor(Date.now() / 1000)),
     type: "authenticated",
   };
-  return request(`https://api.cloudinary.com/v1_1/${cloud}/image/${method}`, {
+  return request(`https://api.cloudinary.com/v1_1/${cloud}/${type}/${method}`, {
     method: "POST",
     body: new URLSearchParams({
       ...params,
@@ -434,7 +472,8 @@ export const markReady = internalMutation({
 
 /**
  * Where to look for a post's photo or a profile picture, in order. Empty unless
- * the caller is a member and it's still in use. Blocking will belong here too.
+ * the caller is a member and it's still in use. Blocking will belong here too,
+ * and in `videos.url`. A video's photo is its first frame.
  */
 export const photoUrl = internalQuery({
   args: {
@@ -472,6 +511,10 @@ export async function photoPlaces(
   media: Doc<"media">,
   size: "full" | "thumbnail" | "avatar",
 ) {
+  if (await findVideo(ctx, media._id))
+    return size === "avatar"
+      ? []
+      : [await videoDeliveryUrl(media._id, media.version, size)];
   const move = await findMove(ctx, media._id);
   // The old address first: if the file has left it, it's at the new one.
   const places = !move ? [false] : move.movedAt ? [true] : [false, true];
@@ -485,7 +528,7 @@ export const expire = internalMutation({
   returns: v.null(),
   handler: async (ctx, { mediaId }) => {
     const media = await ctx.db.get("media", mediaId);
-    if (media && media.status !== "attached") await discard(ctx, mediaId);
+    if (media && media.status !== "attached") await discardUnused(ctx, mediaId);
     return null;
   },
 });
@@ -498,8 +541,24 @@ export async function discard(ctx: MutationCtx, mediaId: Id<"media">) {
   const media = await ctx.db.get("media", mediaId);
   const upload = await findUpload(ctx, mediaId);
   const moved = await findMove(ctx, mediaId);
+  const video = await findVideo(ctx, mediaId);
   if (media) await ctx.db.delete("media", mediaId);
   if (upload) await ctx.db.delete("uploads", upload._id);
+  if (video) {
+    await ctx.db.delete("videos", video._id);
+    // Videos never move. But one that's still arriving or being converted could
+    // leave something behind if it was deleted right now.
+    const isBusy = media?.status === "pending";
+    await deleteFile(
+      ctx,
+      videoPublicIdFor(mediaId),
+      isBusy ? converting : 0,
+      media && media.status !== "attached"
+        ? media._creationTime + videoUploadWindow
+        : undefined,
+    );
+    return;
+  }
   if (moved) await ctx.db.delete("mediaMoves", moved._id);
   await deleteFile(ctx, publicIdFor(mediaId));
   if (media?.purpose === "message") {
@@ -522,19 +581,14 @@ export async function discard(ctx: MutationCtx, mediaId: Id<"media">) {
   }
 }
 
-/** Discards a photo once no message, post, story or profile shows it any more. */
-export async function discardUnused(ctx: MutationCtx, mediaId: Id<"media">) {
-  const media = await ctx.db.get("media", mediaId);
-  if (!media) return;
-  const [message, extra, post, story, owner] = await Promise.all([
-    ctx.db
-      .query("messages")
-      .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
-      .first(),
-    ctx.db
-      .query("messagePhotos")
-      .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
-      .first(),
+/** How long Cloudinary may still be busy with a video that was given up. */
+const converting = 10 * MINUTE;
+// Cloudinary accepts a signed upload for one hour. Allow another 15 minutes
+// for a transfer or conversion begun just before the signature expired.
+const videoUploadWindow = 75 * MINUTE;
+
+async function isPublished(ctx: QueryCtx, mediaId: Id<"media">) {
+  const [post, story] = await Promise.all([
     ctx.db
       .query("posts")
       .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
@@ -543,15 +597,36 @@ export async function discardUnused(ctx: MutationCtx, mediaId: Id<"media">) {
       .query("stories")
       .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
       .first(),
+  ]);
+  return !!(post || story);
+}
+
+/**
+ * Discards a photo or video once no message, post, story or profile shows it any
+ * more.
+ */
+export async function discardUnused(ctx: MutationCtx, mediaId: Id<"media">) {
+  const media = await ctx.db.get("media", mediaId);
+  if (!media) return;
+  const [message, extra, published, owner] = await Promise.all([
+    ctx.db
+      .query("messages")
+      .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
+      .first(),
+    ctx.db
+      .query("messagePhotos")
+      .withIndex("by_media", (q) => q.eq("mediaId", mediaId))
+      .first(),
+    isPublished(ctx, mediaId),
     ctx.db.get("profiles", media.ownerId),
   ]);
   const isUsed =
-    message || extra || post || story || owner?.avatarMediaId === mediaId;
+    message || extra || published || owner?.avatarMediaId === mediaId;
   if (!isUsed) await discard(ctx, mediaId);
 }
 
 /**
- * Removes photos that were uploaded for a message or stories the member then gave
+ * Removes what was uploaded for a message, post or stories the member then gave
  * up, instead of keeping them for a day. One that was used after all stays.
  */
 export const abandon = mutation({
@@ -577,11 +652,17 @@ export const abandon = mutation({
  * starts over: a deletion that's under way may have looked before the file got
  * there, and its answer must not settle this one.
  */
-async function deleteFile(ctx: MutationCtx, publicId: string, delay = 0) {
+async function deleteFile(
+  ctx: MutationCtx,
+  publicId: string,
+  delay = 0,
+  videoUntil?: number,
+) {
   const queued = await findDeletion(ctx, publicId);
   if (queued) await endDeletion(ctx, queued._id);
   const id = await ctx.db.insert("mediaDeletions", {
     publicId,
+    videoUntil,
     attempts: 0,
     overdueAt: Date.now() + delay + grace,
   });
@@ -591,23 +672,32 @@ async function deleteFile(ctx: MutationCtx, publicId: string, delay = 0) {
 // How long a scheduled deletion may take before the sweep starts it again.
 const grace = 15 * MINUTE;
 
-/** Which photo a file belongs to, and whether it was being moved there. */
+/**
+ * Which photo or video a file belongs to, and whether it was being moved there.
+ * `canMove` if it's where one is before that. Videos stay where they are.
+ */
 function ownerOf(ctx: QueryCtx, publicId: string) {
   const mediaId = ctx.db.normalizeId("media", publicId.split("/").at(-1)!);
-  return { mediaId, isMoved: !!mediaId && publicId !== publicIdFor(mediaId) };
+  const canMove = !!mediaId && publicId === publicIdFor(mediaId);
+  const isMoved = !!mediaId && !canMove && !isVideoFile(publicId);
+  return { mediaId, canMove, isMoved };
 }
 
-/** What to delete. Never the file of a photo that still exists. */
+/** Check again on every attempt, including a sweep or a late video check. */
 export const deletionTarget = internalMutation({
   args: { id: v.id("mediaDeletions") },
   returns: v.union(v.string(), v.null()),
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get("mediaDeletions", id);
     if (!row) return null;
-    const { mediaId, isMoved } = ownerOf(ctx, row.publicId);
-    if (!mediaId || !(await ctx.db.get("media", mediaId))) {
+    const { mediaId, canMove } = ownerOf(ctx, row.publicId);
+    const inUse =
+      mediaId &&
+      ((await ctx.db.get("media", mediaId)) ||
+        (isVideoFile(row.publicId) && (await isPublished(ctx, mediaId))));
+    if (!inUse) {
       // Before asking Cloudinary, so it's kept whatever comes of that.
-      if (mediaId && !isMoved) await adoptDeletion(ctx, mediaId);
+      if (mediaId && canMove) await adoptDeletion(ctx, mediaId);
       return row.publicId;
     }
     console.error(`${row.publicId} is in use, so it wasn't deleted`);
@@ -627,8 +717,13 @@ export const runDeletion = internalAction({
     if (!publicId) return null;
     let error: string | undefined;
     let missing = false;
+    const startedAt = Date.now();
     try {
-      const response = await manage("destroy", { public_id: publicId });
+      const response = await manage(
+        "destroy",
+        { public_id: publicId },
+        isVideoFile(publicId) ? "video" : "image",
+      );
       const result = response.ok && (await response.json()).result;
       missing = result === "not found";
       if (result !== "ok" && result !== "not found")
@@ -640,6 +735,7 @@ export const runDeletion = internalAction({
       id,
       error,
       missing,
+      startedAt,
     });
     return null;
   },
@@ -650,16 +746,35 @@ export const settleDeletion = internalMutation({
     id: v.id("mediaDeletions"),
     error: v.optional(v.string()),
     missing: v.optional(v.boolean()),
+    startedAt: v.optional(v.number()),
   },
   returns: v.null(),
-  handler: async (ctx, { id, error, missing }) => {
+  handler: async (ctx, { id, error, missing, startedAt }) => {
     const row = await ctx.db.get("mediaDeletions", id);
     if (!row) return null;
     const failures = await findFailures(ctx, id);
-    const { mediaId, isMoved } = ownerOf(ctx, row.publicId);
+    const { mediaId, canMove, isMoved } = ownerOf(ctx, row.publicId);
     // One that an older backend had begun.
-    if (mediaId && !isMoved) await adoptDeletion(ctx, mediaId);
+    if (mediaId && canMove) await adoptDeletion(ctx, mediaId);
     if (!error) {
+      // Even a successful destroy can't rule out another arrival while the
+      // signature works. Older rows have only their queue time to go by.
+      if (isVideoFile(row.publicId)) {
+        const until =
+          row.videoUntil ??
+          (missing !== false ? row._creationTime + videoUploadWindow : 0);
+        if ((startedAt ?? row._creationTime) < until) {
+          // Replace the row atomically. An older reply can't settle the final
+          // attempt, and the existing sweep recovers a lost scheduled run.
+          await deleteFile(
+            ctx,
+            row.publicId,
+            Math.max(0, Math.ceil(until - Date.now())),
+            until,
+          );
+          return null;
+        }
+      }
       if (mediaId && isMoved) {
         // An older backend's deletion doesn't say whether it found anything,
         // and one it queued doesn't say whether a move was open.
@@ -884,6 +999,7 @@ export const oldPhotos = internalQuery({
       if (
         media.purpose !== "message" &&
         media.status === "attached" &&
+        !(await findVideo(ctx, media._id)) &&
         !(await findMove(ctx, media._id))?.movedAt
       )
         ids.push(media._id);
@@ -897,7 +1013,8 @@ export const startMove = internalMutation({
   returns: v.boolean(),
   handler: async (ctx, { mediaId }) => {
     const media = await ctx.db.get("media", mediaId);
-    if (media?.status !== "attached") return false;
+    if (media?.status !== "attached" || (await findVideo(ctx, mediaId)))
+      return false;
     const move = await findMove(ctx, mediaId);
     if (!move) await ctx.db.insert("mediaMoves", { mediaId });
     return !move?.movedAt;

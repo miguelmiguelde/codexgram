@@ -1,4 +1,4 @@
-import { errorMessage } from "@/errors";
+import { errorMessage, isVideoRefused } from "@/errors";
 import type { Photo } from "@/photos/picker";
 import { preparePhoto } from "@/photos/prepare";
 import type { Id } from "../../convex/_generated/dataModel";
@@ -13,9 +13,11 @@ export type StoryUpload = {
   /** Set once the file is stored, so a retry doesn't send it again. */
   mediaId?: Id<"media">;
   error?: string;
+  /** It can't be shared, however often it's tried. Its file is gone already. */
+  isRefused?: boolean;
 };
 
-/** Photos that were shared together. Each becomes a story of its own. */
+/** Photos and videos that were shared together. Each becomes a story of its own. */
 export type StoryBatch = {
   key: string;
   /** As they were chosen, also those that are done or given up. */
@@ -33,19 +35,29 @@ type Server = {
     /** Aborted when the photo is given up. */
     signal: AbortSignal,
   ) => Promise<Id<"media">>;
-  verify: (mediaId: Id<"media">) => Promise<unknown>;
+  verify: (
+    mediaId: Id<"media">,
+    photo: Photo,
+    signal: AbortSignal,
+  ) => Promise<unknown>;
   /** `key` is the same each time this one is tried. */
   publish: (mediaId: Id<"media">, key: string) => Promise<unknown>;
   /** Removes uploads that were given up, unless they're in use after all. */
   abandon: (mediaIds: Id<"media">[]) => Promise<unknown>;
   /** Nothing is left of a batch that shared this many. */
   onDone: (shared: number) => void;
+  /** The phone's own copy isn't needed any more. */
+  onGone?: (photo: Photo) => void;
 };
 
 // Uploads of one batch at the same time. More would only slow each other down.
 const maxUploads = 3;
 
 const hasFailed = ({ status }: StoryUpload) => status === "failed";
+
+/** Whether trying again is any use for it. */
+const canRetryItem = (item: StoryUpload) => hasFailed(item) && !item.isRefused;
+export const canRetry = ({ items }: StoryBatch) => items.some(canRetryItem);
 
 /** Whether nothing more happens until the member retries or gives up a photo. */
 export const isStuck = ({ items }: StoryBatch) =>
@@ -102,7 +114,7 @@ export class StoryQueue {
 
   /** Tries again whatever failed. Does nothing if that's under way already. */
   retry = (batchKey: string) => {
-    for (const { key } of this.find(batchKey)?.items.filter(hasFailed) ?? [])
+    for (const { key } of this.find(batchKey)?.items.filter(canRetryItem) ?? [])
       this.change(key, { status: "waiting", error: undefined });
     this.advance(batchKey);
   };
@@ -150,7 +162,8 @@ export class StoryQueue {
     try {
       await preparePhoto({
         mediaId: item.mediaId,
-        verify: this.server.verify,
+        verify: (mediaId) =>
+          this.server.verify(mediaId, photo, controller.signal),
         upload: () => {
           stopIfDiscarded();
           this.change(key, { mediaId: undefined, progress: 0 });
@@ -169,7 +182,14 @@ export class StoryQueue {
       });
       this.change(key, { status: "ready" });
     } catch (error) {
-      this.change(key, { status: "failed", error: errorMessage(error) });
+      const isRefused = isVideoRefused(error) && !controller.signal.aborted;
+      this.change(key, {
+        status: "failed",
+        error: errorMessage(error),
+        // The server has nothing of it any more.
+        ...(isRefused && { isRefused, mediaId: undefined }),
+      });
+      if (isRefused) this.server.onGone?.(photo);
     }
     this.running.delete(key);
     this.advance(batchKey);
@@ -223,6 +243,8 @@ export class StoryQueue {
           }
         : batch,
     );
+    for (const { photo, isRefused } of gone)
+      if (!isRefused) this.server.onGone?.(photo);
     const done = batches.find(({ items }) => !items.length);
     this.update(batches.filter((batch) => batch !== done));
     if (done?.shared) this.server.onDone(done.shared);

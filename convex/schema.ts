@@ -76,6 +76,19 @@ export default defineSchema({
   }).index("by_media", ["mediaId"]),
 
   /**
+   * What makes a `media` a video. Written when its upload is authorized, and
+   * removed along with it.
+   */
+  videos: defineTable({
+    mediaId: v.id("media"),
+    // The next three are set once Cloudinary has the file. In seconds.
+    duration: v.optional(v.number()),
+    version: v.optional(v.number()),
+    /** Since when Cloudinary has been converting it, as far as is known. */
+    storedAt: v.optional(v.number()),
+  }).index("by_media", ["mediaId"]),
+
+  /**
    * Photos given a new address, which ends links copied before the move. The
    * row is written first, so a move that's cut short is never forgotten.
    */
@@ -104,11 +117,13 @@ export default defineSchema({
   ]),
 
   /**
-   * Files Cloudinary still has to delete. A row goes once it confirms, or finds
-   * nothing while it's certain that no move is open.
+   * Files Cloudinary still has to delete. Keep checking while an upload or
+   * a move could still leave a file there.
    */
   mediaDeletions: defineTable({
     publicId: v.string(),
+    /** A cancelled video needs a final check after its upload signature expires. */
+    videoUntil: v.optional(v.number()),
     attempts: v.number(),
     // The sweep picks up rows whose own retry never ran.
     overdueAt: v.number(),
@@ -147,6 +162,14 @@ export default defineSchema({
     .index("by_author", ["authorId"])
     .index("by_media", ["mediaId"]),
 
+  /** The posts that are videos, to find a member's without the others. */
+  videoPosts: defineTable({
+    authorId: v.id("profiles"),
+    postId: v.id("posts"),
+  })
+    .index("by_author", ["authorId"])
+    .index("by_post", ["postId"]),
+
   likes: defineTable({
     postId: v.id("posts"),
     profileId: v.id("profiles"),
@@ -165,9 +188,9 @@ export default defineSchema({
     .index("by_post", ["postId"]),
 
   /**
-   * Photos that can be seen for a day. Their media has the purpose "post", and
-   * these four are separate tables, for the same reason as the upload tables
-   * above. Removed once deleted or expired, along with the photo.
+   * Photos and videos that can be seen for a day. Their media has the purpose
+   * "post", and these four are separate tables, for the same reason as the
+   * upload tables above. Removed once deleted or expired, along with the file.
    */
   stories: defineTable({
     authorId: v.id("profiles"),

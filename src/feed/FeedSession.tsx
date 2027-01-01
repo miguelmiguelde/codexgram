@@ -2,7 +2,9 @@ import type { Changes } from "@/account/EditProfile";
 import { useLoadOnDemand } from "@/use-load-until";
 import { useUser } from "@clerk/expo";
 import { preparePhoto } from "@/photos/prepare";
-import { pickPhoto, type Photo } from "@/photos/picker";
+import { pickMedia, pickPhoto, recordVideo, type Photo } from "@/photos/picker";
+import { ActionMenu, type Menu } from "@/chat/ActionMenu";
+import { dropCopy } from "@/video/local";
 import { useRecoveredPhoto } from "@/photos/use-recovered-photo";
 import { usePaginatedQuery as useStreamedQuery } from "convex-helpers/react";
 import {
@@ -101,10 +103,32 @@ function useFeedState() {
   const [photo, setPhoto] = useState<Photo>();
   const afterShare = useRef<(() => void) | undefined>(undefined);
   const userId = user?.id ?? "";
-  async function createPost(done?: () => void) {
-    afterShare.current = done;
-    const chosen = await pickPhoto({ kind: "post", userId });
+  const [menu, setMenu] = useState<Menu>();
+  async function choose(from: () => Promise<Photo | undefined>) {
+    const chosen = await from();
     if (chosen) setPhoto(chosen);
+  }
+  function createPost(done?: () => void) {
+    afterShare.current = done;
+    const purpose = { kind: "post", userId } as const;
+    // A backend from before videos only takes photos.
+    if (!me?.hasVideos) return choose(() => pickPhoto(purpose));
+    setMenu({
+      title: "New post",
+      actions: [
+        {
+          testID: "post-gallery",
+          label: "Choose a photo or video",
+          onPress: () =>
+            choose(async () => (await pickMedia(purpose, 1)).at(0)),
+        },
+        {
+          testID: "post-record",
+          label: "Record a video",
+          onPress: () => choose(() => recordVideo(purpose)),
+        },
+      ],
+    });
   }
 
   const { recovered, takeRecovered, holdRecovery } = useRecoveredPhoto(
@@ -148,9 +172,14 @@ function useFeedState() {
     uploads,
     retry,
     discard,
+    menu,
+    closeMenu: () => setMenu(undefined),
     photo,
     share,
-    close: endPost,
+    close() {
+      if (photo) dropCopy(photo);
+      endPost();
+    },
   };
 }
 
@@ -160,6 +189,7 @@ export function FeedSessionProvider({ children }: { children: ReactNode }) {
   return (
     <FeedContext.Provider value={value}>
       {children}
+      <ActionMenu menu={value.menu} onClose={value.closeMenu} />
       {value.me && value.photo && (
         <FeedSheet
           sheet={{ type: "create", photo: value.photo }}

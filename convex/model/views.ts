@@ -2,6 +2,7 @@ import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { findSave } from "./saves";
+import { findVideo } from "./videos";
 
 /**
  * What a phone gets instead of a link. It's a path on this backend that only
@@ -11,6 +12,14 @@ const photoPath = (
   mediaId: Id<"media">,
   size: "full" | "thumbnail" | "avatar",
 ) => `/photos/${mediaId}/${size}`;
+
+/** What's there on top of the first frame, which is what `photo` is then. */
+export const videoView = v.object({
+  /** Answers members only, just like a photo's path. */
+  path: v.string(),
+  /** In seconds. */
+  duration: v.number(),
+});
 
 export const profileView = v.object({
   id: v.id("profiles"),
@@ -37,6 +46,8 @@ export const postView = v.object({
   /** By this member. Nobody else can tell. A backend from before it says none. */
   saved: v.boolean(),
   comments: v.number(),
+  /** Only there for a video. */
+  video: v.optional(videoView),
 });
 
 /** A post as it's shown in a message. */
@@ -86,7 +97,7 @@ export function viewsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
   }
 
   async function post(row: Doc<"posts">) {
-    const [author, media, like, save] = await Promise.all([
+    const [author, media, like, save, video] = await Promise.all([
       profile(row.authorId),
       ctx.db.get("media", row.mediaId),
       ctx.db
@@ -96,6 +107,7 @@ export function viewsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
         )
         .unique(),
       findSave(ctx, viewerId, row._id),
+      findVideo(ctx, row.mediaId),
     ]);
     if (!author || !media) return null;
     return {
@@ -111,6 +123,9 @@ export function viewsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
       liked: like !== null,
       saved: save !== null,
       comments: row.commentCount,
+      ...(video && {
+        video: { path: `/videos/${media._id}`, duration: video.duration ?? 0 },
+      }),
     };
   }
 

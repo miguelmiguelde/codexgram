@@ -11,7 +11,12 @@ type Props = {
   authorId: string;
   /** The post that was tapped. */
   id: string;
-  renderPost: (id: string, post?: Post) => ReactNode;
+  /** `isSelected` for the one that's open, not those next to it. */
+  renderPost: (
+    id: string,
+    post: Post | undefined,
+    isSelected: boolean,
+  ) => ReactNode;
 };
 
 /** Swipes between one member's posts, following the open one by its ID. */
@@ -74,7 +79,11 @@ export function ProfilePager({ authorId, id, renderPost }: Props) {
       }}
       renderItem={({ item }) => (
         <View style={{ width }}>
-          {renderPost(item.id, "author" in item ? item : undefined)}
+          {renderPost(
+            item.id,
+            "author" in item ? item : undefined,
+            item.id === selected,
+          )}
         </View>
       )}
     />

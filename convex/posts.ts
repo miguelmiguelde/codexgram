@@ -7,24 +7,25 @@ import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation, mutation, query } from "./_generated/server";
-import { attach, discard } from "./media";
+import { attach, discardUnused } from "./media";
 import { photoExpired } from "./model/errors";
 import { dropLikes } from "./model/commentLikes";
 import { findFollow } from "./model/follows";
 import { maxFollowing } from "./model/limits";
+import { findVideo } from "./model/videos";
 import { getViewer, requireViewer } from "./model/viewer";
 import { postView, viewsFor } from "./model/views";
 import schema from "./schema";
 
 const maxCaption = 500;
-// Convex allows 4,096 index ranges in one query. Showing a post takes up to 5:
-// its author, whether they're followed, its photo, and the viewer's like and
-// bookmark. Merging takes 3 for each account when a page has a start and an end,
-// so 1,001 accounts leave room for about 210 posts.
+// Convex allows 4,096 index ranges in one query. Showing a post takes up to 6:
+// its author, whether they're followed, its photo, whether that's a video, and
+// the viewer's like and bookmark. Merging takes 3 for each account when a page
+// has a start and an end, so 1,001 accounts leave room for about 180 posts.
 const maxMerged = 100;
 // How many posts one page may look through for someone who follows very many.
 // That takes 1 each on top, for up to twice as many posts.
-const maxScanned = 330;
+const maxScanned = 285;
 const nothing = { page: [], isDone: true, continueCursor: "" };
 
 /** The member's own posts and those of accounts they follow, newest first. */
@@ -145,7 +146,7 @@ export const get = query({
   },
 });
 
-/** Publishes a verified photo. Repeating the call returns the same post. */
+/** Publishes a verified photo or video. Repeating the call returns the same post. */
 export const create = mutation({
   args: { mediaId: v.id("media"), caption: v.string() },
   returns: v.id("posts"),
@@ -158,25 +159,31 @@ export const create = mutation({
     if (!media) throw photoExpired();
     if (media.ownerId !== viewer._id || media.purpose !== "post")
       throw new ConvexError("That photo can’t be used.");
+    const video = await findVideo(ctx, media._id);
     const existing = await ctx.db
       .query("posts")
       .withIndex("by_media", (q) => q.eq("mediaId", media._id))
       .unique();
     if (existing) return existing._id;
     if (media.status !== "ready")
-      throw new ConvexError("The photo didn’t finish uploading.");
+      throw new ConvexError(
+        `The ${video ? "video" : "photo"} didn’t finish uploading.`,
+      );
 
     await attach(ctx, media._id);
     await ctx.db.patch("profiles", viewer._id, {
       postCount: viewer.postCount + 1,
     });
-    return await ctx.db.insert("posts", {
+    const postId = await ctx.db.insert("posts", {
       authorId: viewer._id,
       mediaId: media._id,
       caption,
       likeCount: 0,
       commentCount: 0,
     });
+    if (video)
+      await ctx.db.insert("videoPosts", { authorId: viewer._id, postId });
+    return postId;
   },
 });
 
@@ -190,10 +197,15 @@ export const remove = mutation({
     if (post.authorId !== viewer._id)
       throw new ConvexError("You can only delete your own posts.");
     await ctx.db.delete("posts", id);
+    const video = await ctx.db
+      .query("videoPosts")
+      .withIndex("by_post", (q) => q.eq("postId", id))
+      .unique();
+    if (video) await ctx.db.delete("videoPosts", video._id);
     await ctx.db.patch("profiles", viewer._id, {
       postCount: viewer.postCount - 1,
     });
-    await discard(ctx, post.mediaId);
+    await discardUnused(ctx, post.mediaId);
     await ctx.scheduler.runAfter(0, internal.posts.purge, { id });
     return null;
   },

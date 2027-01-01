@@ -17,6 +17,8 @@ const icons = {
   plus: ["plus", require("../assets/images/icons/plus.svg")],
   pause: ["pause.fill", require("../assets/images/icons/pause.svg")],
   play: ["play.fill", require("../assets/images/icons/play.svg")],
+  sound: ["speaker.wave.2.fill", require("../assets/images/icons/sound.svg")],
+  muted: ["speaker.slash.fill", require("../assets/images/icons/muted.svg")],
   trash: ["trash", require("../assets/images/icons/trash.svg")],
   eye: ["eye", require("../assets/images/icons/eye.svg")],
   video: ["play.rectangle", require("../assets/images/icons/video.svg")],

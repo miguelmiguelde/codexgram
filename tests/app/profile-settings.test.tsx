@@ -22,6 +22,8 @@ const ana = {
   followed: 3,
   canMessage: false,
   interests: ["photography", "coffee"] as string[] | undefined,
+  // Missing from a backend from before videos.
+  hasVideos: true as true | undefined,
   // Missing from an older backend, which needs every name and the bio.
   savesChanges: true as true | undefined,
   // Missing from one that doesn't know saved posts.
@@ -49,15 +51,9 @@ const loadingPage = { results: [], status: "LoadingFirstPage", loadMore: () => {
 /** What the member saved, and what it was asked for with. */
 let saved = { results: [] as object[], status: "Exhausted", loadMore: vi.fn() };
 let savedArgs: unknown[] = [];
-/** Which posts count as videos. In the app none do yet. */
+/** What the backend finds for the Videos tab. */
 let videos: string[] = [];
-vi.mock("@/feed/posts", async (original) => {
-  const real = await original<typeof import("@/feed/posts")>();
-  return {
-    isVideo: (post: Parameters<typeof real.isVideo>[0]) =>
-      videos.includes(post.id) || real.isVideo(post),
-  };
-});
+const moreVideos = vi.fn();
 vi.mock("convex/react", async (original) => ({
   ...(await original<object>()),
   useQuery: (query: Parameters<typeof getFunctionName>[0], args: unknown) =>
@@ -73,6 +69,12 @@ vi.mock("convex/react", async (original) => ({
     args: unknown,
   ) => {
     const isSaved = getFunctionName(query) === "saves:list";
+    if (getFunctionName(query) === "videos:byAuthor" && args !== "skip")
+      return {
+        ...page,
+        results: videos.map((id) => tile(id, 42)),
+        loadMore: moreVideos,
+      };
     if (isSaved) savedArgs.push(args);
     return args === "skip" ? loadingPage : isSaved ? saved : page;
   },
@@ -330,6 +332,11 @@ test("a backend from before interests isn't sent any", async () => {
   expect(update.mock.calls[0][0]).not.toHaveProperty("interests");
 });
 
+const tile = (id: string, duration?: number) => ({
+  id,
+  caption: "",
+  ...(duration && { video: { path: `/videos/${id}`, duration } }),
+});
 const grid = () =>
   all("profile-tile-").map((tile) => tile.dataset.testid!.slice(13));
 const screens = [
@@ -343,15 +350,20 @@ describe.each(screens)("the tabs on %s profile", (_, profile, screen) => {
   });
 
   test("Posts has everything, and Videos only the videos", async () => {
-    page.results = ["a", "b", "c"].map((id) => ({ id, caption: "" }));
-    videos = ["b"];
+    page.results = [tile("a"), tile("b", 42), tile("c")];
+    // One of them is behind too many photos to be loaded with the posts.
+    videos = ["b", "old"];
     await open(screen());
     // Only their own has Saved.
     expect(find("profile-tab-saved") !== null).toBe(profile.own);
     expect(grid()).toEqual(["a", "b", "c"]);
     await tap("profile-tab-videos");
-    expect(grid()).toEqual(["b"]);
+    expect(grid()).toEqual(["b", "old"]);
     expect(find("no-videos")).toBe(null);
+    expect(all("video-badge").map((badge) => badge.textContent)).toEqual([
+      "0:42",
+      "0:42",
+    ]);
     await tap("profile-tile-b");
     expect(router.push).toHaveBeenCalledWith({
       pathname: "/post/[id]",
@@ -368,6 +380,16 @@ describe.each(screens)("the tabs on %s profile", (_, profile, screen) => {
     await tap("profile-tab-videos");
     expect(grid()).toEqual([]);
     expect(find("no-videos")!.textContent).toBe("No videos yet");
+  });
+
+  test("with a backend from before videos that tab is empty", async () => {
+    me = { ...ana, hasVideos: undefined };
+    videos = ["b"];
+    page.status = "LoadingFirstPage";
+    await open(screen());
+    await tap("profile-tab-videos");
+    expect(grid()).toEqual([]);
+    expect(find("no-videos")).not.toBe(null);
   });
 
   test("without posts either tab says so, but not while they load", async () => {

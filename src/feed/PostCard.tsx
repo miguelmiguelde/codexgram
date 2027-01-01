@@ -4,7 +4,7 @@ import { usePostLike } from "./Likes";
 import { Image } from "expo-image";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useActionRow } from "./action-row";
-import { widestColumn, type HomeLayout } from "./home-layout";
+import { cardHeader, widestColumn, type HomeLayout } from "./home-layout";
 import type { Post } from "./posts";
 import { Avatar } from "./ProfileRow";
 import { timeAgo } from "./time-ago";
@@ -13,6 +13,11 @@ type Props = {
   post: Post;
   now: number;
   layout: HomeLayout;
+  /** Whether it's the video to play, if it has one. */
+  isActive?: boolean;
+  /** Its video was tapped while another one was playing. */
+  onActivate?: () => void;
+  onVideoLayout?: (bounds: { y: number; height: number }) => void;
   onProfile: () => void;
   onComments: () => void;
   onMore: () => void;
@@ -22,6 +27,9 @@ export function PostCard({
   post,
   now,
   layout,
+  isActive,
+  onActivate,
+  onVideoLayout,
   onProfile,
   onComments,
   onMore,
@@ -50,7 +58,11 @@ export function PostCard({
       <View
         style={[
           styles.row,
-          { minHeight: 71 * s, paddingLeft: 19 * s, paddingRight: 10 * s },
+          {
+            minHeight: cardHeader * s,
+            paddingLeft: 19 * s,
+            paddingRight: 10 * s,
+          },
         ]}
       >
         <Pressable
@@ -92,7 +104,21 @@ export function PostCard({
           />
         </Pressable>
       </View>
-      <PostPhoto post={post} layout={layout} />
+      {post.video ? (
+        <View
+          testID={`video-frame-${post.id}`}
+          onLayout={({ nativeEvent }) => onVideoLayout?.(nativeEvent.layout)}
+        >
+          <PostPhoto
+            post={post}
+            layout={layout}
+            isActive={isActive}
+            onActivate={onActivate}
+          />
+        </View>
+      ) : (
+        <PostPhoto post={post} layout={layout} />
+      )}
       <View
         style={[
           styles.row,

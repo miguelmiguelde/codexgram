@@ -10,6 +10,8 @@ import { ProfileRow } from "@/feed/ProfileRow";
 import { NoticeProvider } from "@/Notice";
 import type { Photo } from "@/photos/picker";
 import { StoriesProvider, useStories } from "@/stories/Stories";
+import { setSoundOff } from "@/video/sound";
+import { players, playing } from "./expo-video";
 import { StoryUploadRow } from "@/stories/StoryUploadRow";
 
 const ana = "a".repeat(20);
@@ -34,10 +36,14 @@ type Story = {
   createdAt: number;
   expiresAt: number;
   views?: number;
+  video?: { path: string; duration: number };
 };
 /** What the server has: Ana is the member. */
 let server: Record<string, Story[]>;
+/** What the server's check of an upload does. */
+let checking: () => Promise<unknown>;
 let isSupported: boolean;
+let hasVideos: boolean;
 let isOld: boolean;
 /** How far the server's clock is ahead of the phone's. */
 let ahead: number;
@@ -56,6 +62,8 @@ const upload = vi.fn();
 const alert = vi.fn();
 const announce = vi.fn();
 const pickPhotos = vi.fn();
+const pickMedia = vi.fn();
+const recordVideo = vi.fn();
 const abandon = vi.fn();
 const takePhoto = vi.fn();
 const takeRecovered = vi.fn();
@@ -69,6 +77,7 @@ const router = vi.hoisted(() => ({
 }));
 const app = vi.hoisted(() => ({
   currentState: "active",
+  focused: true,
   listeners: new Set<(state: string) => void>(),
 }));
 /** Android opens what was chosen at once, not after the menu slid away. */
@@ -183,6 +192,7 @@ vi.mock("react-native-reanimated", async () => {
     ReduceMotion: {},
     cancelAnimation: () => {},
     useAnimatedStyle: () => ({}),
+    useReducedMotion: () => false,
     useSharedValue: () => ({ get: () => 0, set: () => {} }),
     withTiming: () => 0,
   };
@@ -191,7 +201,7 @@ vi.mock("react-native-worklets", () => ({ scheduleOnRN: () => {} }));
 vi.mock("expo-router", () => ({
   router,
   useLocalSearchParams: () => ({ id: routeId }),
-  useIsFocused: () => true,
+  useIsFocused: () => app.focused,
 }));
 vi.mock("expo-status-bar", () => ({ StatusBar: () => null }));
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
@@ -237,6 +247,13 @@ vi.mock("expo-image", async () => {
   }
   return { Image };
 });
+vi.mock("@/session/ConvexSession", () => {
+  // The same each time, as in the app.
+  const session = {
+    photoToken: { peek: () => "token", get: async () => "token" },
+  };
+  return { useSessionState: () => session };
+});
 vi.mock("@/config", () => ({
   config: { convexSiteUrl: "https://test.convex.site" },
 }));
@@ -266,14 +283,17 @@ vi.mock("expo-crypto", () => ({ randomUUID: () => `phone${++ids}` }));
 vi.mock("@clerk/expo", () => ({ useUser: () => ({ user: { id: "u1" } }) }));
 vi.mock("@/photos/picker", () => ({
   pickPhotos: (...args: unknown[]) => pickPhotos(...args),
+  pickMedia: (...args: unknown[]) =>
+    (hasVideos ? pickMedia : pickPhotos)(...args),
+  recordVideo: (...args: unknown[]) => recordVideo(...args),
   takePhoto: (...args: unknown[]) => takePhoto(...args),
 }));
 vi.mock("@/feed/use-photo-upload", () => ({
-  usePhotoUpload: () => ({ send: upload, verify: async () => null }),
+  usePhotoUpload: () => ({ send: upload, verify: () => checking() }),
 }));
 vi.mock("@/feed/FeedSession", () => ({
   useFeedSession: () => ({
-    me: { id: ana, hasStories: isSupported || undefined },
+    me: { id: ana, hasStories: isSupported || undefined, hasVideos },
     viewer: { username: "ana" },
     recovered,
     takeRecovered,
@@ -355,6 +375,8 @@ beforeEach(() => {
   root = createRoot(document.body.firstElementChild!);
   server = {};
   isSupported = true;
+  checking = async () => null;
+  hasVideos = true;
   isOld = false;
   ahead = 0;
   vi.stubGlobal(
@@ -372,6 +394,7 @@ beforeEach(() => {
   slow = new Set();
   ids = 0;
   app.currentState = "active";
+  app.focused = true;
   platform.OS = "android";
   vi.clearAllMocks();
   router.canGoBack.mockReturnValue(true);
@@ -380,6 +403,9 @@ beforeEach(() => {
   publish.mockReset().mockResolvedValue(null);
   upload.mockReset().mockResolvedValue("media1");
   pickPhotos.mockReset();
+  pickMedia.mockReset();
+  recordVideo.mockReset();
+  setSoundOff(true);
   abandon.mockReset().mockResolvedValue(null);
   takePhoto.mockReset();
 });
@@ -434,7 +460,7 @@ describe("the row on Home", () => {
 
     server = { [ana]: [story("a1"), story("a2")] };
     await render(<Row />);
-    expect(label("own-story")).toBe("Your story, 2 photos");
+    expect(label("own-story")).toBe("Your story, 2 photos or videos");
     await tap("own-story");
     expect(router.navigate).toHaveBeenLastCalledWith({
       pathname: "/story/[id]",
@@ -456,6 +482,8 @@ describe("the row on Home", () => {
 });
 
 describe("adding one", () => {
+  // As with a backend from before videos. Those with them are further down.
+  beforeEach(() => void (hasVideos = false));
   const photo = { uri: "file:///a.jpg", width: 3, height: 2 } as Photo;
   async function choose(
     from: "story-gallery" | "story-camera" = "story-gallery",
@@ -573,6 +601,7 @@ describe("adding one", () => {
 });
 
 describe("adding several", () => {
+  beforeEach(() => void (hasVideos = false));
   const named = (...names: string[]) =>
     names.map((uri) => ({ uri, width: 3, height: 2 })) as Photo[];
   const many = (count: number) =>
@@ -819,10 +848,10 @@ describe("a story whose time is up, though the server hasn't said so", () => {
       ),
     };
     await render(<Row />);
-    expect(label("own-story")).toBe("Your story, 30 photos");
+    expect(label("own-story")).toBe("Your story, 30 photos or videos");
     await pass(60_000);
     expect(label(`profile-${ben}`)).toBe("ben’s story, already seen");
-    expect(label("own-story")).toBe("Your story, 29 photos");
+    expect(label("own-story")).toBe("Your story, 29 photos or videos");
     await tap("add-story");
     expect(find("story-gallery")!.textContent).toContain("up to 1");
   });
@@ -898,7 +927,7 @@ describe("a story whose time is up, though the server hasn't said so", () => {
     await open(ben);
     expect(shown()).toBe("b1");
     await render(<Row />);
-    expect(label("own-story")).toBe("Your story, 1 photo");
+    expect(label("own-story")).toBe("Your story, 1 photo or video");
     await pass(day);
     expect(label(`profile-${ben}`)).toBe("ben’s story, new");
   });
@@ -1176,7 +1205,7 @@ describe("a phone whose clock is set, or that slept", () => {
     online();
     await pass(2000);
     expect(label(`profile-${ben}`)).toBe("ben’s story, new");
-    expect(label("own-story")).toBe("Your story, 1 photo");
+    expect(label("own-story")).toBe("Your story, 1 photo or video");
   });
 
   test("the row shows none that may be over once the server can't be asked", async () => {
@@ -1730,5 +1759,454 @@ describe("the viewer", () => {
       await pass(5000);
       expect(shown()).toBe("a2");
     });
+  });
+});
+
+describe("videos", () => {
+  const clip = (name: string) =>
+    ({
+      uri: `file:///${name}.mp4`,
+      width: 9,
+      height: 16,
+      type: "video",
+      duration: 8000,
+    }) as Photo;
+  const photo = {
+    uri: "file:///a.jpg",
+    width: 3,
+    height: 2,
+    type: "image",
+  } as Photo;
+  const video = (id: string, duration = 12) => ({
+    ...story(id),
+    video: { path: `/story-videos/${id}`, duration },
+  });
+  async function open(id = ben) {
+    await render(<Row />);
+    await tap(`profile-${id}`);
+    routeId = id;
+    await render(<StoryScreen />);
+  }
+  const load = (duration = 12) => act(async () => players[0].load(duration));
+  const end = () => act(async () => players[0].end());
+
+  describe("adding them", () => {
+    test("one can be recorded, seen, and shared", async () => {
+      recordVideo.mockResolvedValue(clip("new"));
+      await render(<Row />);
+      await tap("add-story");
+      await tap("story-record");
+      expect(recordVideo).toHaveBeenCalledWith({ kind: "story", userId: "u1" });
+      expect(label("story-cancel")).toBe("Cancel, don’t share this video");
+      await load(8);
+      expect(playing()).toHaveLength(1);
+      await tap("story-chosen-video");
+      expect(playing()).toHaveLength(0);
+      await tap("story-share");
+      expect(players).toHaveLength(0);
+      expect(upload.mock.calls[0][0]).toEqual(clip("new"));
+      expect(publish).toHaveBeenCalledTimes(1);
+    });
+
+    test("they can be chosen along with photos, and are shared in order", async () => {
+      const chosen = [photo, clip("b"), clip("c")];
+      pickMedia.mockResolvedValue(chosen);
+      await render(<Row />);
+      await tap("add-story");
+      await tap("story-gallery");
+      expect(find("story-share")!.textContent).toBe(
+        "Share 3 photos and videos to your story",
+      );
+      // A photo is open, so nothing plays.
+      expect(players).toHaveLength(0);
+      await tap("story-thumbnail-1");
+      await load();
+      await tap("story-thumbnail-2");
+      await load();
+      expect(players).toHaveLength(1);
+      await tap("story-remove");
+      await tap("story-share");
+      expect(upload.mock.calls.map(([one]) => one.uri)).toEqual([
+        photo.uri,
+        clip("b").uri,
+      ]);
+      expect(publish).toHaveBeenCalledTimes(2);
+    });
+
+    test("a backend from before them only takes photos", async () => {
+      hasVideos = false;
+      pickPhotos.mockResolvedValue([photo]);
+      await render(<Row />);
+      await tap("add-story");
+      expect(find("story-record")).toBe(null);
+      await tap("story-gallery");
+      expect(pickPhotos).toHaveBeenCalled();
+      expect(pickMedia).not.toHaveBeenCalled();
+    });
+
+    test("one that's refused says why, and can only be given up", async () => {
+      recordVideo.mockResolvedValue(clip("new"));
+      checking = async () => {
+        throw new ConvexError({
+          code: "video_refused",
+          message: "Videos can be up to 60 seconds long.",
+        });
+      };
+      await render(<Row />);
+      await tap("add-story");
+      await tap("story-record");
+      await tap("story-share");
+      expect(find("upload-row")!.textContent).toContain("up to 60 seconds");
+      expect(find("retry-upload")).toBe(null);
+      await tap("discard-upload");
+      expect(find("upload-row")).toBe(null);
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(publish).not.toHaveBeenCalled();
+    });
+
+    test("one that's refused among others can be skipped, not retried", async () => {
+      pickMedia.mockResolvedValue([clip("bad"), photo]);
+      let checks = 0;
+      checking = async () => {
+        if (!checks++)
+          throw new ConvexError({
+            code: "video_refused",
+            message: "Too long.",
+          });
+      };
+      await render(<Row />);
+      await tap("add-story");
+      await tap("story-gallery");
+      await tap("story-share");
+      expect(find("batch-row")!.textContent).toContain("Too long.");
+      expect(find("batch-retry")).toBe(null);
+      await tap("batch-skip");
+      expect(publish).toHaveBeenCalledTimes(1);
+    });
+
+    test("its conversion can be cancelled", async () => {
+      recordVideo.mockResolvedValue(clip("new"));
+      checking = () => new Promise(() => {});
+      await render(<Row />);
+      await tap("add-story");
+      await tap("story-record");
+      await tap("story-share");
+      expect(find("upload-row")!.textContent).toContain(
+        "Preparing your video…",
+      );
+      await tap("cancel-upload");
+      expect(find("upload-row")).toBe(null);
+      expect(abandon).toHaveBeenCalledWith({ mediaIds: ["media1"] });
+      expect(publish).not.toHaveBeenCalled();
+    });
+  });
+
+  test("one lasts as long as it is, not as long as a photo", async () => {
+    server = { [ben]: [video("b1", 40), story("b2")] };
+    await open();
+    await load(40);
+    await pass(39_000);
+    expect(shown()).toBe("b1");
+    await end();
+    expect(shown()).toBe("b2");
+    expect(players).toHaveLength(0);
+    // The photo after it has its usual time.
+    await pass(5000);
+    expect(router.back).toHaveBeenCalledTimes(1);
+  });
+
+  test("it's seen once it's there, not before", async () => {
+    server = { [ben]: [video("b1")] };
+    await open();
+    expect(find("story-loading")).not.toBe(null);
+    expect(markSeen).not.toHaveBeenCalled();
+    await load();
+    expect(find("story-loading")).toBe(null);
+    expect(markSeen).toHaveBeenCalledExactlyOnceWith({ id: "b1" });
+  });
+
+  test("it stands still while paused, held, or the app is away", async () => {
+    server = { [ben]: [video("b1")] };
+    await open();
+    await load();
+    expect(playing()).toHaveLength(1);
+    await tap("story-pause");
+    expect(playing()).toHaveLength(0);
+    expect(label("story-pause")).toBe("Play story");
+    await tap("story-pause");
+    expect(playing()).toHaveLength(1);
+    await press("story-next", "mousedown");
+    expect(playing()).toHaveLength(0);
+    await press("story-next", "mouseup");
+    expect(playing()).toHaveLength(1);
+    await turn("background");
+    expect(playing()).toHaveLength(0);
+    await turn("active");
+    expect(playing()).toHaveLength(1);
+  });
+
+  describe.each(["ios", "android"])("late events on %s", (os) => {
+    test.each(["pause", "hold", "background", "blur"])(
+      "a completion during %s waits for real playback",
+      async (reason) => {
+        platform.OS = os;
+        server = { [ben]: [video("b1"), story("b2")] };
+        await open();
+        await load();
+        const player = players[0];
+        await act(async () => player.reach(11.98));
+        async function stop(value: boolean) {
+          if (reason === "pause") await tap("story-pause");
+          if (reason === "hold")
+            await press("story-next", value ? "mousedown" : "mouseup");
+          if (reason === "background")
+            await turn(value ? "background" : "active");
+          if (reason === "blur") {
+            app.focused = !value;
+            await render(<StoryScreen />);
+          }
+        }
+        await stop(true);
+        expect(playing()).toHaveLength(0);
+        await act(async () => {
+          player.reach(12);
+          player.end();
+        });
+        expect(shown()).toBe("b1");
+        await stop(false);
+        expect(player.currentTime).toBeCloseTo(11.98);
+        expect(playing()).toEqual([player]);
+        await act(async () => player.emit("playToEnd"));
+        expect(shown()).toBe("b1");
+        expect(markSeen.mock.calls).toEqual([[{ id: "b1" }]]);
+        await end();
+        expect(shown()).toBe("b2");
+        expect(markSeen.mock.calls).toEqual([[{ id: "b1" }], [{ id: "b2" }]]);
+      },
+    );
+  });
+
+  test("Android accepts idle at the end only for a clip that actually finished", async () => {
+    server = { [ben]: [video("b1"), story("b2")] };
+    await open();
+    await load();
+    const player = players[0];
+    await act(async () => {
+      player.reach(2);
+      player.setStatus("idle");
+      player.emit("playToEnd");
+    });
+    expect(shown()).toBe("b1");
+    expect(markSeen.mock.calls).toEqual([[{ id: "b1" }]]);
+    await act(async () => {
+      player.setStatus("readyToPlay");
+      player.reach(11.9);
+      player.setStatus("idle");
+      player.end();
+    });
+    expect(shown()).toBe("b2");
+  });
+
+  describe("the end of one", () => {
+    const now = (work: (player: (typeof players)[0]) => void) =>
+      act(async () => work(players[0]));
+    beforeEach(async () => {
+      platform.OS = "android";
+      server = { [ben]: [video("b1"), story("b2"), story("b3")] };
+      await open();
+      await load();
+    });
+    const seen = () => markSeen.mock.calls.map(([{ id }]) => id);
+
+    test("from before a pause doesn't count after it, as Android reports it late", async () => {
+      await now((player) => player.reach(11.98));
+      await turn("background");
+      // It got there just before it was paused, and is idle from then on.
+      await now((player) => {
+        player.currentTime = 12;
+        player.setStatus("idle");
+      });
+      await turn("active");
+      await now((player) => player.emit("playToEnd"));
+      expect(shown()).toBe("b1");
+      expect(players[0].currentTime).toBeCloseTo(11.98);
+      // It loads and plays what was left, and only that end counts.
+      await now((player) => {
+        player.setStatus("loading");
+        player.setStatus("readyToPlay");
+      });
+      expect(playing()).toHaveLength(1);
+      await pass(2000);
+      expect(shown()).toBe("b1");
+      await now((player) => {
+        player.currentTime = 12;
+        player.setStatus("idle");
+        player.emit("playToEnd");
+        player.emit("playToEnd");
+        player.setPlaying(false);
+      });
+      expect(shown()).toBe("b2");
+      expect(seen()).toEqual(["b1", "b2"]);
+    });
+
+    test("counts if Android gets there without saying that it plays", async () => {
+      await now((player) => player.reach(11.98));
+      await tap("story-pause");
+      await now((player) => {
+        player.currentTime = 12;
+        player.setStatus("idle");
+      });
+      await tap("story-pause");
+      await now((player) => {
+        player.setStatus("loading");
+        player.currentTime = 12;
+        player.setStatus("idle");
+        player.emit("playToEnd");
+      });
+      expect(shown()).toBe("b2");
+    });
+
+    test("counts if it's reported while it still says that it plays", async () => {
+      await now((player) => {
+        player.currentTime = 12;
+        player.emit("playToEnd");
+      });
+      expect(shown()).toBe("b1");
+      await now((player) => player.setPlaying(false));
+      expect(shown()).toBe("b2");
+      expect(seen()).toEqual(["b1", "b2"]);
+    });
+
+    test.each([
+      ["iOS", 11.9],
+      ["iOS, on its very last frame", 12],
+      ["Android", 12],
+    ])("counts once if it's reported late on %s", async (os, at) => {
+      await now((player) => {
+        player.currentTime = at;
+        if (os === "Android") player.setStatus("idle");
+        player.setPlaying(false);
+      });
+      await pass(1000);
+      await now((player) => player?.emit("playToEnd"));
+      expect(shown()).toBe("b2");
+      // It isn't taken for a pause, so the photo after it has its time.
+      expect(label("story-pause")).toBe("Pause story");
+      await pass(4900);
+      expect(shown()).toBe("b2");
+      await pass(200);
+      expect(shown()).toBe("b3");
+      expect(seen()).toEqual(["b1", "b2", "b3"]);
+    });
+
+    test("counts once the app is back, if it never noticed being away", async () => {
+      app.currentState = "background";
+      await end();
+      await pass(3000);
+      expect(shown()).toBe("b1");
+      app.currentState = "active";
+      await pass(1000);
+      expect(shown()).toBe("b2");
+      expect(seen()).toEqual(["b1", "b2"]);
+    });
+
+    test("isn't what a call in the middle of it is", async () => {
+      await now((player) => {
+        player.reach(6);
+        player.setPlaying(false);
+      });
+      await pass(1000);
+      expect(shown()).toBe("b1");
+      expect(label("story-pause")).toBe("Play story");
+      await tap("story-pause");
+      expect(players[0].currentTime).toBe(6);
+      expect(playing()).toHaveLength(1);
+    });
+
+    test("an old report that more has loaded doesn't take it back", async () => {
+      await now((player) => {
+        player.currentTime = 5;
+        player.emit("statusChange", { status: "readyToPlay" });
+      });
+      expect(players[0].currentTime).toBe(5);
+    });
+  });
+
+  test("previous and next work, and only one plays", async () => {
+    server = { [ben]: [video("b1"), video("b2")] };
+    await open();
+    await load();
+    await tap("story-next");
+    expect(shown()).toBe("b2");
+    await load();
+    expect(playing()).toHaveLength(1);
+    expect(playing()[0].source!.uri).toContain("/story-videos/b2");
+    await tap("story-previous");
+    expect(shown()).toBe("b1");
+    await load();
+    expect(players).toHaveLength(1);
+    // There's nothing before it, so it starts over.
+    await act(async () => players[0].reach(6));
+    await tap("story-previous");
+    await load();
+    expect(players[0].currentTime).toBe(0);
+    expect(playing()).toHaveLength(1);
+  });
+
+  test("its sound can be turned on, also for the next", async () => {
+    server = { [ben]: [video("b1"), story("b2"), video("b3")] };
+    await open();
+    expect(players[0].muted).toBe(true);
+    await tap("story-sound");
+    expect(players[0].muted).toBe(false);
+    expect(label("story-sound")).toBe("Turn sound off");
+    await tap("story-next");
+    expect(find("story-sound")).toBe(null);
+    await tap("story-next");
+    expect(players[0].muted).toBe(false);
+  });
+
+  test("one that fails can be tried again, and isn't skipped", async () => {
+    server = { [ben]: [video("b1")] };
+    await open();
+    // The first failure may only be an old token.
+    await act(async () => players[0].setStatus("error"));
+    expect(find("story-retry")).toBe(null);
+    await act(async () => players[0].setStatus("error"));
+    await pass(20_000);
+    expect(router.back).not.toHaveBeenCalled();
+    expect(markSeen).not.toHaveBeenCalled();
+    await tap("story-retry");
+    await load();
+    expect(playing()).toHaveLength(1);
+  });
+
+  test("with a screen reader it waits to be played, and never moves on", async () => {
+    isReadOut = true;
+    server = { [ben]: [video("b1"), story("b2")] };
+    await open();
+    await load();
+    expect(announce.mock.calls).toEqual([[expect.stringContaining("1 of 2")]]);
+    expect(announce.mock.calls[0][0]).toContain("video, 12 seconds");
+    expect(playing()).toHaveLength(0);
+    await tap("story-pause");
+    expect(playing()).toHaveLength(1);
+    await end();
+    expect(shown()).toBe("b1");
+    expect(label("story-pause")).toBe("Play story");
+    await tap("story-pause");
+    expect(players[0].currentTime).toBe(0);
+    expect(playing()).toHaveLength(1);
+  });
+
+  test("it stops when its day is over", async () => {
+    server = {
+      [ben]: [{ ...video("b1"), expiresAt: Date.now() + 5000 }, story("b2")],
+    };
+    await open();
+    await load();
+    await pass(5000);
+    expect(shown()).toBe("b2");
+    expect(players).toHaveLength(0);
   });
 });

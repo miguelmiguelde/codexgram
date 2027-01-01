@@ -1,7 +1,12 @@
 import { ConvexError } from "convex/values";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { Photo } from "@/photos/picker";
-import { canCancel, isStuck, StoryQueue } from "@/stories/story-queue";
+import {
+  canCancel,
+  canRetry,
+  isStuck,
+  StoryQueue,
+} from "@/stories/story-queue";
 import type { Id } from "../../convex/_generated/dataModel";
 
 type MediaId = Id<"media">;
@@ -55,6 +60,7 @@ function newServer() {
         if (!stories.some(({ photo }) => photo === id)) stored.delete(id);
     }),
     onDone: vi.fn(),
+    onGone: vi.fn(),
   };
   return all;
 }
@@ -220,6 +226,74 @@ describe("a photo that fails", () => {
     await settle();
     expect(server.upload).toHaveBeenCalledTimes(3);
     expect(shared()).toEqual(["a", "b"]);
+  });
+});
+
+describe("a video that's refused", () => {
+  const refused = new ConvexError({
+    code: "video_refused",
+    message: "Videos can be up to 60 seconds long.",
+  });
+
+  test("is never sent again, while a retry still sends the others", async () => {
+    failOnce("a", refused);
+    failOnce("b");
+    const chosen = photos("a", "b", "c");
+    queue.publish(chosen);
+    await settle();
+    const [{ key, items }] = queue.getBatches();
+    expect(items[0]).toMatchObject({
+      isRefused: true,
+      error: "Videos can be up to 60 seconds long.",
+    });
+    expect(server.onGone.mock.calls).toEqual([[chosen[0]]]);
+    expect(canRetry(queue.getBatches()[0])).toBe(true);
+    queue.retry(key);
+    await settle();
+    expect(statuses()).toEqual([["failed", "ready", "ready"]]);
+    expect(canRetry(queue.getBatches()[0])).toBe(false);
+    queue.retry(key);
+    await settle();
+    expect(server.upload.mock.calls.map(([{ uri }]) => uri)).toEqual([
+      "a",
+      "b",
+      "c",
+      "b",
+    ]);
+    queue.discard(key, items[0].key);
+    await settle();
+    expect(shared()).toEqual(["b", "c"]);
+    expect(server.onGone.mock.calls.map(([{ uri }]) => uri)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+  });
+
+  test("after it was uploaded leaves nothing to remove or to use again", async () => {
+    server.verify.mockRejectedValueOnce(refused);
+    queue.publish(photos("a"));
+    await settle();
+    const [{ key, items }] = queue.getBatches();
+    expect(items[0].mediaId).toBe(undefined);
+    queue.discard(key);
+    expect(server.abandon).not.toHaveBeenCalled();
+    expect(server.onGone).toHaveBeenCalledTimes(1);
+    expect(queue.getBatches()).toEqual([]);
+  });
+
+  test("just as it's cancelled leaves nothing either", async () => {
+    let refuse!: () => void;
+    server.verify.mockReturnValueOnce(
+      new Promise((_, fail) => (refuse = () => fail(refused))),
+    );
+    queue.publish(photos("a"));
+    await settle();
+    queue.discard(queue.getBatches()[0].key);
+    refuse();
+    await settle();
+    expect(queue.getBatches()).toEqual([]);
+    expect(server.onGone).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -20,6 +20,12 @@ const limiter = new RateLimiter(components.rateLimiter, {
   // everyone shares one Cloudinary account.
   upload: { kind: "token bucket", rate: 30, period: HOUR },
   allUploads: { kind: "token bucket", rate: 200, period: HOUR },
+  // On top of that for videos. Converting a minute takes about a hundredth of
+  // what Cloudinary's free plan has for a month.
+  video: { kind: "token bucket", rate: 20, period: HOUR },
+  allVideos: { kind: "token bucket", rate: 60, period: HOUR },
+  // Asking whether one is converted, every few seconds. No Admin API call.
+  videoCheck: { kind: "token bucket", rate: 900, period: HOUR },
   verify: { kind: "token bucket", rate: 60, period: HOUR },
   // Each check makes at most one Admin API call. A full bucket plus an hour of
   // refills is 480, under the free plan's 500 an hour.
@@ -37,6 +43,8 @@ export async function limit(
     | "comment"
     | "message"
     | "upload"
+    | "video"
+    | "videoCheck"
     | "verify",
   profileId: Id<"profiles">,
 ) {
@@ -48,9 +56,10 @@ export async function limit(
 /** Protects the shared Cloudinary account, whoever is asking. */
 export async function limitEveryone(
   ctx: MutationCtx,
-  name: "allUploads" | "allVerifications",
+  name: "allUploads" | "allVideos" | "allVerifications",
+  what: "Photos" | "Videos" = "Photos",
 ) {
   const { ok } = await limiter.limit(ctx, name);
   if (!ok)
-    throw new ConvexError("Photos are busy right now. Try again later.");
+    throw new ConvexError(`${what} are busy right now. Try again later.`);
 }

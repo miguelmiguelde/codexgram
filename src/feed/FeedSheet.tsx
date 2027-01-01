@@ -1,5 +1,7 @@
 import { Image } from "expo-image";
 import type { Photo } from "@/photos/picker";
+import { isVideo } from "@/video/asset";
+import { LocalVideo, useCover } from "@/video/LocalMedia";
 import { useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -22,6 +24,11 @@ type Props = {
   onClose: () => void;
   onSubmit?: (text: string) => void;
 };
+
+function Cover() {
+  useCover();
+  return null;
+}
 
 export function FeedSheet({ sheet, onClose, onSubmit }: Props) {
   const [value, setValue] = useState("");
@@ -63,11 +70,23 @@ export function FeedSheet({ sheet, onClose, onSubmit }: Props) {
           <ScrollView contentContainerStyle={{ gap: 18 }}>
             {sheet.type === "activity" && <Text>No new activity.</Text>}
             {creating && (
-              <Image
-                source={sheet.photo.uri}
-                contentFit="contain"
-                style={{ height: 200 }}
-              />
+              <>
+                <Cover />
+                {isVideo(sheet.photo) ? (
+                  <LocalVideo
+                    photo={sheet.photo}
+                    testID="post-video"
+                    accessibilityLabel="The video you chose"
+                    style={styles.video}
+                  />
+                ) : (
+                  <Image
+                    source={sheet.photo.uri}
+                    contentFit="contain"
+                    style={{ height: 200 }}
+                  />
+                )}
+              </>
             )}
           </ScrollView>
           {sheet.type !== "activity" && (
@@ -97,6 +116,12 @@ export function FeedSheet({ sheet, onClose, onSubmit }: Props) {
 }
 
 const styles = StyleSheet.create({
+  video: {
+    height: 260,
+    borderRadius: 14,
+    overflow: "hidden",
+    backgroundColor: "black",
+  },
   overlay: { flex: 1, justifyContent: "flex-end", backgroundColor: "#0005" },
   sheet: {
     backgroundColor: "white",

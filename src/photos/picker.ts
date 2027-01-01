@@ -5,6 +5,10 @@ import * as ImagePicker from "expo-image-picker";
 import * as SecureStore from "expo-secure-store";
 import { Linking, Platform } from "react-native";
 import { maxPhotos } from "../../convex/model/photos";
+import { maxVideoSeconds } from "../../convex/model/videoLimits";
+import { videoProblem } from "@/video/asset";
+import { dropCopy } from "@/video/local";
+import { claimPlayback, levels } from "@/video/playback";
 import {
   currentChoice,
   endChoice,
@@ -50,6 +54,17 @@ const options: ImagePicker.ImagePickerOptions = {
   mediaTypes: ["images"],
   quality: 0.9,
 };
+/** For what takes videos as well, which are posts and stories. */
+const videoOptions = (
+  mediaTypes: ImagePicker.MediaType[],
+): ImagePicker.ImagePickerOptions => ({
+  ...options,
+  mediaTypes,
+  // The camera stops by itself then.
+  videoMaxDuration: maxVideoSeconds,
+  // Smaller to upload, and it doesn't need access to all photos. Only iOS.
+  videoExportPreset: ImagePicker.VideoExportPreset.H264_1280x720,
+});
 const square: ImagePicker.ImagePickerOptions = {
   ...options,
   allowsEditing: true,
@@ -119,6 +134,17 @@ const handedOverFile = () => new File(Paths.cache, "chat-handed-over.json");
  * stays here until nothing of it is stored any more. See `dropTaken`.
  */
 const taken = new Set<string>();
+/** Those that a screen got since the app started. Their files are its own. */
+const handedOut = new Set<string>();
+
+/**
+ * Deletes the videos of choices that no screen will ever get. Photos are small,
+ * so those are left to the phone.
+ */
+function dropVideos(choices: readonly Interrupted[]) {
+  for (const { id, photos } of choices)
+    if (!handedOut.has(id) && !taken.has(id)) photos.forEach(dropCopy);
+}
 /**
  * Whether `taken` has those that couldn't be deleted before a restart. Nothing
  * is recovered before that: it might be something that's finished with.
@@ -143,7 +169,9 @@ export function forgetPicker() {
   return inTurn(async () => {
     setRecordOwner(null);
     // By ID, so that nothing comes back if it can't be deleted now.
-    for (const { id } of await readRecovered().catch(() => [])) taken.add(id);
+    const left = await readRecovered().catch(() => []);
+    dropVideos(left);
+    for (const { id } of left) taken.add(id);
     for (const read of [() => SecureStore.getItemAsync(key), recordInFile]) {
       const saved = await read().catch(() => null);
       if (saved) taken.add(choiceId(saved));
@@ -164,7 +192,9 @@ export function forgetPicker() {
 export async function forgetOthers(userId: string) {
   await dropTaken().catch(warnUnsaved);
   let isKept = false;
+  let others: Interrupted[] = [];
   await updateRecovered((all) => {
+    others = all.filter(({ purpose }) => purpose.userId !== userId);
     const mine = without(
       all,
       ({ id, purpose }) => purpose.userId !== userId || taken.has(id),
@@ -172,6 +202,7 @@ export async function forgetOthers(userId: string) {
     isKept = mine.length > 0;
     return mine;
   });
+  dropVideos(others);
   await sweepRecovered();
   const saved = await readRecord();
   if (saved && !taken.has(choiceId(saved)) && parsePurpose(saved, userId))
@@ -341,6 +372,8 @@ const cantOpen = [
 
 async function resultOf(launch: () => Promise<ImagePicker.ImagePickerResult>) {
   let result;
+  // On iOS, what's playing would go on underneath.
+  const release = claimPlayback(levels.picker);
   try {
     result = await launch();
   } catch (error) {
@@ -348,6 +381,8 @@ async function resultOf(launch: () => Promise<ImagePicker.ImagePickerResult>) {
     if (cantOpen.includes((error as { code?: string } | null)?.code ?? ""))
       throw error;
     throw new NotAdded(String(error));
+  } finally {
+    release();
   }
   if (result?.canceled) return [];
   if (!result?.assets?.length) throw new NotAdded("There's no photo in it");
@@ -436,6 +471,58 @@ async function choose(
 export const pickPhoto = async (purpose: PickerPurpose) =>
   (await choose(purpose, purpose.kind === "avatar" ? square : options)).at(0);
 
+/**
+ * Leaves out videos that are too long or too large, and says so. The server
+ * checks this again. Android can offer them, whatever it's asked for. Ends once
+ * that's been read, as a preview would open on top of it.
+ */
+export async function usable(chosen: readonly Photo[]) {
+  const accepted: Photo[] = [];
+  const rejected: Photo[] = [];
+  let firstProblem: string | undefined;
+  for (const one of chosen) {
+    const problem = videoProblem(one);
+    if (problem) {
+      firstProblem ??= problem;
+      rejected.push(one);
+    } else accepted.push(one);
+  }
+  if (firstProblem) {
+    const kept = new Set(accepted.map(({ uri }) => uri));
+    for (const one of rejected) if (!kept.has(one.uri)) dropCopy(one);
+    await new Promise<void>((resolve) =>
+      Alert.alert(
+        rejected.length === 1
+          ? "Your video wasn’t added"
+          : `${rejected.length} videos weren’t added`,
+        firstProblem,
+        [{ text: "OK", onPress: () => resolve() }],
+        { cancelable: true, onDismiss: resolve },
+      ),
+    );
+  }
+  return accepted;
+}
+
+/** Like `pickPhotos`, but they can be videos too. */
+export const pickMedia = async (purpose: PickerPurpose, limit: number) =>
+  usable(
+    await choose(purpose, {
+      ...videoOptions(["images", "videos"]),
+      ...(limit > 1 && {
+        allowsMultipleSelection: true,
+        orderedSelection: true,
+        selectionLimit: limit,
+      }),
+    }),
+  );
+
+/** Up to a minute. */
+export const recordVideo = async (purpose: PickerPurpose) => {
+  const video = await takePhoto(purpose, undefined, "video");
+  return video && (await usable([video])).at(0);
+};
+
 /** Up to `limit` photos, in the order they were chosen. */
 export const pickPhotos = (
   purpose: PickerPurpose,
@@ -453,7 +540,13 @@ export const pickPhotos = (
     draft,
   );
 
-export async function takePhoto(purpose: PickerPurpose, draft?: ChatDraft) {
+export async function takePhoto(
+  purpose: PickerPurpose,
+  draft?: ChatDraft,
+  kind: "photo" | "video" = "photo",
+) {
+  const isVideo = kind === "video";
+  const settings = isVideo ? videoOptions(["videos"]) : options;
   try {
     const { granted, canAskAgain } =
       await ImagePicker.requestCameraPermissionsAsync();
@@ -461,7 +554,7 @@ export async function takePhoto(purpose: PickerPurpose, draft?: ChatDraft) {
       return (
         await open(
           purpose,
-          () => ImagePicker.launchCameraAsync(options),
+          () => ImagePicker.launchCameraAsync(settings),
           Date.now(),
           draft,
         )
@@ -470,7 +563,7 @@ export async function takePhoto(purpose: PickerPurpose, draft?: ChatDraft) {
     if (!canAskAgain)
       Alert.alert(
         "Camera access is off",
-        "Turn it on in Settings to take photos, or choose one from your gallery.",
+        `Turn it on in Settings to ${isVideo ? "record videos" : "take photos"}, or choose one from your gallery.`,
         [
           { text: "Not now", style: "cancel" },
           { text: "Open Settings", onPress: () => Linking.openSettings() },
@@ -479,13 +572,13 @@ export async function takePhoto(purpose: PickerPurpose, draft?: ChatDraft) {
   } catch (error) {
     if (error instanceof NotAdded)
       Alert.alert(
-        "Your photo wasn’t added",
-        "Something went wrong with the camera. Take the photo again, or choose one from your gallery.",
+        `Your ${kind} wasn’t added`,
+        `Something went wrong with the camera. ${isVideo ? "Record the video" : "Take the photo"} again, or choose one from your gallery.`,
       );
     else
       Alert.alert(
         "Couldn’t open the camera",
-        "You can still choose a photo from your gallery.",
+        `You can still choose a ${kind} from your gallery.`,
       );
   }
 }
@@ -569,6 +662,7 @@ export async function recoverPhoto(
       ({ id }) => !delivered?.has(id) && !taken.has(id),
     );
     if (!found) return null;
+    handedOut.add(found.id);
     if (delivered) delivered.add(found.id);
     else {
       taken.add(found.id);
@@ -629,24 +723,22 @@ async function setAside(userId: string) {
     // clearing failed. That one is complete.
     const isStored = (all: Interrupted[]) =>
       all.some((one) => one.id === id || isSameMessage(one.purpose, purpose));
+    let replaced: Interrupted[] = [];
     try {
       // Also tries again to store what couldn't be before.
-      await updateRecovered((all) =>
-        found && !isStored(all)
-          ? [
-              ...all.filter(
-                (one) =>
-                  one.purpose.userId === userId &&
-                  // Only chats have room for more than one. A photo that was
-                  // lost doesn't replace one that wasn't.
-                  (purpose.kind === "chat" ||
-                    one.purpose.kind !== purpose.kind ||
-                    (found.isLost && one.photos.length > 0)),
-              ),
-              found,
-            ]
-          : all,
-      );
+      await updateRecovered((all) => {
+        if (!found || isStored(all)) return all;
+        const isLeft = (one: Interrupted) =>
+          one.purpose.userId === userId &&
+          // Only chats have room for more than one. A photo that was lost
+          // doesn't replace one that wasn't.
+          (purpose.kind === "chat" ||
+            one.purpose.kind !== purpose.kind ||
+            (!!found.isLost && one.photos.length > 0));
+        replaced = all.filter((one) => !isLeft(one));
+        return [...all.filter(isLeft), found];
+      });
+      dropVideos(replaced);
     } finally {
       await noting;
     }
@@ -836,8 +928,13 @@ async function findCameraPhoto(
   )?.uri;
   if (!uri) return {};
   const photo = await loadCameraPhoto(saved, id, uri);
+  // Nobody will ever see a recording that can't be opened.
+  if (!photo) dropCopy({ uri, width: 0, height: 0, type: typeOf(uri) });
   return photo ? { photo } : { isUnclear: true };
 }
+
+/** Of a file the camera made. */
+const typeOf = (uri: string) => (/\.mp4$/i.test(uri) ? "video" : "image");
 
 /** 0, 5, 15, 35, 75 and 135 seconds after the first, if the app stays open. */
 const maxTries = 6;
@@ -858,6 +955,13 @@ async function loadCameraPhoto(
   if (last && performance.now() < last.next)
     throw new Error("It's too early to load the camera's photo again");
   try {
+    if (typeOf(uri) === "video") {
+      // Only then, as most never need it.
+      const { measureVideo } = await import("@/video/local");
+      const video = await measureVideo(uri);
+      if (!video) throw new Error("The camera's video can't be opened");
+      return video;
+    }
     const { width, height } = await Image.loadAsync(uri);
     return { uri, width, height };
   } catch (error) {

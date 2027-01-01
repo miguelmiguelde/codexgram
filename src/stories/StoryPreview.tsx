@@ -1,4 +1,6 @@
 import type { Photo } from "@/photos/picker";
+import { isVideo, wordFor } from "@/video/asset";
+import { LocalThumbnail, LocalVideo, useCover } from "@/video/LocalMedia";
 import { Image } from "expo-image";
 import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
@@ -13,6 +15,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { maxStories } from "../../convex/model/photos";
+import { Icon } from "@/Icon";
 import { RoundButton } from "./RoundButton";
 
 type Props = {
@@ -33,14 +36,21 @@ export function StoryPreview({ chosen, room, onCancel, onShare }: Props) {
   const [photos, setPhotos] = useState(chosen);
   const [selected, setSelected] = useState(0);
   const count = photos.length;
+  useCover();
+  const open = photos[selected];
+  const kind = isVideo(open) ? "Video" : "Photo";
+  const { one, many } = wordFor(photos);
   const isSeveral = count > 1;
   // It can change after they were chosen, as other stories are added or end.
   const extra = Math.max(0, count - room);
+  const label = isSeveral
+    ? `${kind} ${selected + 1} of ${count} you chose for your story`
+    : `The ${one} you chose for your story`;
   function removeSelected() {
     setPhotos(photos.filter((_, i) => i !== selected));
     setSelected(Math.min(selected, count - 2));
     AccessibilityInfo.announceForAccessibility(
-      `Photo removed, ${count - 1} left`,
+      `${kind} removed, ${count - 1} left`,
     );
   }
   return (
@@ -60,7 +70,7 @@ export function StoryPreview({ chosen, room, onCancel, onShare }: Props) {
         <View style={styles.header}>
           <RoundButton
             testID="story-cancel"
-            label={`Cancel, don’t share ${isSeveral ? "these photos" : "this photo"}`}
+            label={`Cancel, don’t share ${isSeveral ? `these ${many}` : `this ${one}`}`}
             icon="close"
             onPress={onCancel}
           />
@@ -75,25 +85,31 @@ export function StoryPreview({ chosen, room, onCancel, onShare }: Props) {
               </Text>
               <RoundButton
                 testID="story-remove"
-                label={`Remove photo ${selected + 1}`}
+                label={`Remove ${kind.toLowerCase()} ${selected + 1}`}
                 icon="trash"
                 onPress={removeSelected}
               />
             </>
           )}
         </View>
-        <Image
-          testID="story-chosen"
-          accessible
-          accessibilityLabel={
-            isSeveral
-              ? `Photo ${selected + 1} of ${count} you chose for your story`
-              : "The photo you chose for your story"
-          }
-          source={photos[selected].uri}
-          contentFit="contain"
-          style={styles.photo}
-        />
+        {isVideo(open) ? (
+          <LocalVideo
+            key={open.uri}
+            photo={open}
+            testID="story-chosen-video"
+            accessibilityLabel={label}
+            style={styles.photo}
+          />
+        ) : (
+          <Image
+            testID="story-chosen"
+            accessible
+            accessibilityLabel={label}
+            source={open.uri}
+            contentFit="contain"
+            style={styles.photo}
+          />
+        )}
         {isSeveral && (
           <ScrollView
             horizontal
@@ -101,12 +117,12 @@ export function StoryPreview({ chosen, room, onCancel, onShare }: Props) {
             style={styles.strip}
             contentContainerStyle={styles.thumbnails}
           >
-            {photos.map(({ uri }, i) => (
+            {photos.map((photo, i) => (
               <Pressable
-                key={uri}
+                key={photo.uri}
                 testID={`story-thumbnail-${i}`}
                 accessibilityRole="button"
-                accessibilityLabel={`Show photo ${i + 1} of ${count}`}
+                accessibilityLabel={`Show ${isVideo(photo) ? "video" : "photo"} ${i + 1} of ${count}`}
                 accessibilityState={{ selected: i === selected }}
                 onPress={() => setSelected(i)}
                 style={[
@@ -114,11 +130,12 @@ export function StoryPreview({ chosen, room, onCancel, onShare }: Props) {
                   i === selected && { borderColor: "white" },
                 ]}
               >
-                <Image
-                  source={uri}
-                  contentFit="cover"
-                  style={styles.thumbnailPhoto}
-                />
+                <LocalThumbnail photo={photo} style={styles.thumbnailPhoto} />
+                {isVideo(photo) && (
+                  <View style={styles.sign} pointerEvents="none">
+                    <Icon name="play" size={20} color="white" />
+                  </View>
+                )}
               </Pressable>
             ))}
           </ScrollView>
@@ -137,7 +154,7 @@ export function StoryPreview({ chosen, room, onCancel, onShare }: Props) {
         >
           <Text maxFontSizeMultiplier={largest} style={styles.label}>
             {isSeveral
-              ? `Share ${count} photos to your story`
+              ? `Share ${count} ${many} to your story`
               : "Share to your story"}
           </Text>
         </Pressable>
@@ -150,7 +167,7 @@ export function StoryPreview({ chosen, room, onCancel, onShare }: Props) {
           {!extra
             ? `Your followers can see ${isSeveral ? "them" : "it"} for 24 hours.`
             : room
-              ? `You can have ${maxStories} stories at a time, so there’s room for ${room} more. Remove ${extra === 1 ? "a photo" : `${extra} photos`} to share the rest.`
+              ? `You can have ${maxStories} stories at a time, so there’s room for ${room} more. Remove ${extra === 1 ? `${one === "item" ? "an" : "a"} ${one}` : extra + (one === "item" ? "" : ` ${many}`)} to share the rest.`
               : `You can have ${maxStories} stories at a time. Delete one, or wait until the oldest is a day old.`}
         </Text>
       </View>
@@ -179,6 +196,11 @@ const styles = StyleSheet.create({
     padding: 2,
   },
   thumbnailPhoto: { width: 48, height: 48, borderRadius: 6 },
+  sign: {
+    ...StyleSheet.absoluteFill,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   share: {
     width: "100%",
     maxWidth: 420,

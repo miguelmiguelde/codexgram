@@ -2,9 +2,8 @@ import { useIsFocused } from "expo-router";
 import { useEffect, useState } from "react";
 import { AccessibilityInfo, AppState } from "react-native";
 
-/** Whether the member can be looking at this screen. */
-export function useIsInView() {
-  const isFocused = useIsFocused();
+/** Whether the app is in front. */
+export function useIsInFront() {
   const [isActive, setActive] = useState(AppState.currentState === "active");
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) =>
@@ -12,7 +11,13 @@ export function useIsInView() {
     );
     return () => subscription.remove();
   }, []);
-  return isFocused && isActive;
+  return isActive;
+}
+
+/** Whether the member can be looking at this screen. */
+export function useIsInView() {
+  const isInFront = useIsInFront();
+  return useIsFocused() && isInFront;
 }
 
 /** Whether the screen is being read out. Nothing should move on by itself then. */

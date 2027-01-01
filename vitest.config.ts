@@ -31,7 +31,11 @@ export default defineConfig({
           },
         ],
         resolve: { alias: { "@": path.resolve(__dirname, "src") } },
-        test: { name: "app", include: ["tests/app/**/*.test.{ts,tsx}"] },
+        test: {
+          name: "app",
+          include: ["tests/app/**/*.test.{ts,tsx}"],
+          setupFiles: ["tests/app/setup.ts"],
+        },
       },
     ],
   },

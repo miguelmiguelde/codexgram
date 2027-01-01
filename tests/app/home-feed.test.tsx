@@ -10,7 +10,12 @@ import {
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import Home from "@/app/(tabs)/home";
-import { homeLayout, photoFrame, photoRatio } from "@/feed/home-layout";
+import {
+  homeLayout,
+  photoFrame,
+  photoRatio,
+  videoSize,
+} from "@/feed/home-layout";
 import { PostPhoto } from "@/feed/PostPhoto";
 
 type Style = Record<string, number | string | undefined>;
@@ -56,7 +61,10 @@ vi.mock("react-native", async () => {
       },
     ) => {
       if (props.testID === "feed-viewport") laidOut = props.onLayout;
-      if (props.testID?.startsWith("row-"))
+      if (
+        props.testID?.startsWith("row-") ||
+        props.testID?.startsWith("video-frame-")
+      )
         rows[props.testID] = props.onLayout!;
       return <native.View {...props} />;
     },
@@ -93,6 +101,7 @@ vi.mock("react-native-screens/experimental", () => ({
 }));
 vi.mock("expo-router", () => ({ router }));
 vi.mock("expo-image", () => ({ Image: () => null }));
+vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("convex/react", async (original) => ({
   ...(await original<object>()),
   useMutation: () => async () => {},
@@ -120,6 +129,24 @@ vi.mock("@/stories/Stories", () => ({ useStories: () => ({ uploads: [] }) }));
 vi.mock("@/stories/use-clock-watch", () => ({ useClockWatch: () => {} }));
 vi.mock("@/feed/Likes", () => ({
   usePostLike: () => ({ liked: false, likes: 3, toggleLike }),
+}));
+vi.mock("@/video/LocalMedia", () => ({ LocalThumbnail: () => null }));
+vi.mock("@/feed/PostVideo", () => ({
+  PostVideo: (props: {
+    post: { id: string };
+    isActive: boolean;
+    onActivate: () => void;
+    frameStyle: unknown;
+  }) => {
+    drawn["photo-" + props.post.id] = { style: flat(props.frameStyle) };
+    return (
+      <div
+        data-testid={"video-" + props.post.id}
+        data-active={props.isActive}
+        onClick={props.onActivate}
+      />
+    );
+  },
 }));
 vi.mock("@/feed/PostButtons", () => ({
   SaveButton: () => null,
@@ -532,6 +559,236 @@ describe("the place in the feed when the screen changes size", () => {
   });
 });
 
+describe("videos in the feed", () => {
+  const window = windows["an Android phone"];
+  const video = { path: "/videos/x", duration: 12 };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    session.homePosts = [
+      { ...post("one", 1, true), video },
+      post("photo", 1, true),
+      { ...post("two", 9 / 16, true), video },
+      { ...post("three", 3, true), video },
+      { ...post("four", 3, true), video },
+    ];
+  });
+  afterEach(() => void vi.useRealTimers());
+
+  const heights = () =>
+    (session.homePosts as { id: string }[]).map(
+      ({ id }) => drawnHeight(id, window) + 140,
+    );
+  async function start() {
+    await show(window);
+    let y = 107;
+    const all = heights();
+    await act(async () => {
+      (session.homePosts as { id: string }[]).forEach(({ id }, i) => {
+        rows["row-" + id]({
+          nativeEvent: { layout: { x: 0, y, width: 411, height: all[i] } },
+        });
+        rows["video-frame-" + id]?.({
+          nativeEvent: {
+            layout: {
+              y: 71 * homeLayout(window.width).scale,
+              height: drawnHeight(id, window),
+            },
+          },
+        });
+        y += all[i];
+      });
+    });
+    await wait(200);
+  }
+  const wait = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+  const scrollTo = (y: number) =>
+    act(async () =>
+      (list.onScroll as (event: object) => void)({
+        nativeEvent: {
+          contentOffset: { x: 0, y },
+          layoutMeasurement: { width: 411, height: window.feed },
+        },
+      }),
+    );
+  const topOf = (index: number) =>
+    heights()
+      .slice(0, index)
+      .reduce((sum, one) => sum + one, 107);
+  const active = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-active='true']")].map(
+      (one) => one.dataset.testid,
+    );
+
+  test("only the one in view plays, and never two", async () => {
+    await start();
+    expect(active()).toEqual(["video-one"]);
+    // Past it, with a photo in the middle.
+    await scrollTo(topOf(1));
+    expect(active()).toEqual([]);
+    await wait(200);
+    expect(active()).toEqual([]);
+    // As tall as the feed, so its card never fits whole.
+    await scrollTo(topOf(2) + 30);
+    await wait(200);
+    expect(active()).toEqual(["video-two"]);
+    // Both of these are whole. The first one plays, and then goes on.
+    await scrollTo(topOf(3));
+    await wait(200);
+    expect(active()).toEqual(["video-three"]);
+    await scrollTo(topOf(3) + 20);
+    await wait(200);
+    expect(active()).toEqual(["video-three"]);
+  });
+
+  test.each(Object.entries(windows))(
+    "a wrapped author at 200%% on %s only plays the visible video",
+    async (_, screen) => {
+      const wide = { ...post("wide", 4, true), video };
+      session.homePosts = [wide];
+      const enlarged = { ...screen, fontScale: 2 };
+      await show(enlarged);
+      const { scale } = homeLayout(screen.width);
+      const height = drawnHeight("wide", screen);
+      // Two lines of name and a line for the age. With the old fixed header
+      // this would look 61% visible, though it's entirely below the viewport.
+      const header = (24 * 2 + 22.5) * scale * enlarged.fontScale;
+      const y = screen.feed - 71 * scale - height * 0.61;
+      const measure = (top: number) =>
+        act(async () =>
+          rows["video-frame-wide"]({
+            nativeEvent: { layout: { y: top, height } },
+          }),
+        );
+      await act(async () =>
+        rows["row-wide"]({
+          nativeEvent: {
+            layout: { y, width: screen.width, height: header + height + 80 },
+          },
+        }),
+      );
+      await wait(220);
+      expect(active()).toEqual([]);
+      expect(y + header).toBeGreaterThan(screen.feed);
+      await measure(header);
+      await wait(220);
+      expect(active()).toEqual([]);
+      // A reflow without scrolling can bring the video into view and back out.
+      await measure(71 * scale);
+      await wait(220);
+      expect(active()).toEqual(["video-wide"]);
+      await measure(header);
+      expect(active()).toEqual([]);
+    },
+  );
+
+  test("an iPhone's scrolling counts, though it rounds its height differently", async () => {
+    await start();
+    await act(async () =>
+      laidOut!({
+        nativeEvent: {
+          layout: { x: 0, y: 0, width: 411, height: window.feed + 0.00002 },
+        },
+      }),
+    );
+    await wait(1200);
+    await scrollTo(topOf(2) + 30);
+    await wait(200);
+    expect(active()).toEqual(["video-two"]);
+  });
+
+  test("nothing starts while the feed flies by", async () => {
+    await start();
+    for (const index of [1, 2, 3, 2]) {
+      await scrollTo(topOf(index) + 30);
+      await wait(100);
+      expect(active()).toEqual([]);
+    }
+    await wait(200);
+    expect(active()).toEqual(["video-two"]);
+  });
+
+  test("a tap plays another one that's in view", async () => {
+    await start();
+    await scrollTo(topOf(3));
+    await wait(200);
+    await tap("video-four");
+    expect(active()).toEqual(["video-four"]);
+    await scrollTo(topOf(3) + 2);
+    await wait(200);
+    expect(active()).toEqual(["video-four"]);
+  });
+
+  describe("what the member started", () => {
+    /** The same posts once more, as when the feed is read again. */
+    const refresh = () => {
+      session.homePosts = (session.homePosts as object[]).map((one) => ({
+        ...one,
+      }));
+      return show(window);
+    };
+
+    test("isn't replaced by one that was about to start", async () => {
+      await start();
+      await scrollTo(topOf(3));
+      // The first one is still waiting.
+      await wait(100);
+      expect(active()).toEqual([]);
+      await tap("video-four");
+      expect(active()).toEqual(["video-four"]);
+      await wait(1000);
+      expect(active()).toEqual(["video-four"]);
+    });
+
+    test.each([false, true])(
+      "stays when it shows less than another and the feed is read again (%s)",
+      async (isPending) => {
+        await start();
+        // All of the third one shows, and only a part of the one after it.
+        const y = topOf(4) + 71 + drawnHeight("four", window) * 0.3;
+        await scrollTo(y - window.feed);
+        await wait(isPending ? 100 : 200);
+        expect(active()).toEqual(isPending ? [] : ["video-three"]);
+        await tap("video-four");
+        for (let i = 0; i < 3; i++) {
+          await refresh();
+          await wait(300);
+          expect(active()).toEqual(["video-four"]);
+        }
+        // More of it is no reason to stop, but out of view is.
+        await scrollTo(y + 40 - window.feed);
+        await wait(300);
+        expect(active()).toEqual(["video-four"]);
+        await scrollTo(y - 60 - window.feed);
+        await wait(300);
+        expect(active()).toEqual(["video-three"]);
+      },
+    );
+
+    test("ends with the post, and doesn't come back by itself", async () => {
+      await start();
+      await scrollTo(topOf(3));
+      await wait(200);
+      await tap("video-four");
+      session.homePosts = (session.homePosts as { id: string }[]).filter(
+        ({ id }) => id !== "four",
+      );
+      await show(window);
+      await wait(300);
+      expect(active()).toEqual(["video-three"]);
+      await scrollTo(0);
+      await wait(300);
+      expect(active()).toEqual(["video-one"]);
+    });
+  });
+
+  test("its frame is that of a photo with the same shape", async () => {
+    await start();
+    expect(drawnHeight("one", window)).toBeCloseTo(
+      homeLayout(window.width).photoWidth,
+    );
+  });
+});
+
 test("the Post screen's photo stays as it was", async () => {
   await open(<PostPhoto post={post("a", 0.3, true) as never} />);
   // As wide as the page, at any height.
@@ -564,4 +821,20 @@ test("everything on a post still works", async () => {
       router.push.mock.calls.length + router.navigate.mock.calls.length,
     ).toBe(1);
   }
+});
+
+test("a video on the Post screen keeps its shape and is all in view", () => {
+  const [phone, unfolded] = [
+    { width: 411, height: 914 },
+    { width: 841, height: 701 },
+  ];
+  for (const window of [phone, unfolded])
+    for (const ratio of [9 / 16, 1, 16 / 9, 0.3]) {
+      const { width, height } = videoSize({ ratio, measured: true }, window);
+      expect(width / height).toBeCloseTo(ratio);
+      expect(width).toBeLessThanOrEqual(window.width - 20);
+      expect(height).toBeLessThanOrEqual(window.height * 0.78 + 0.001);
+    }
+  // As wide as the page if it can be.
+  expect(videoSize({ ratio: 9 / 16, measured: true }, phone).width).toBe(391);
 });
