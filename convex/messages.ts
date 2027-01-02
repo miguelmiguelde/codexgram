@@ -27,8 +27,14 @@ import {
   reactionsTo,
   reactionsView,
 } from "./model/reactions";
+import { findVisibleStory } from "./model/stories";
 import { getViewer, requireViewer } from "./model/viewer";
-import { profileView, sharedPostView, viewsFor } from "./model/views";
+import {
+  profileView,
+  repliedStoryView,
+  sharedPostView,
+  viewsFor,
+} from "./model/views";
 import { presence } from "./presence";
 
 const maxLength = 2000;
@@ -122,6 +128,13 @@ const isBatch = async (ctx: QueryCtx, message: Doc<"messages">) =>
 const findShared = (ctx: QueryCtx, messageId: Id<"messages">) =>
   ctx.db
     .query("sharedPosts")
+    .withIndex("by_message", (q) => q.eq("messageId", messageId))
+    .unique();
+
+/** The story a message replies to, whether or not it's still there. */
+const findReplied = (ctx: QueryCtx, messageId: Id<"messages">) =>
+  ctx.db
+    .query("storyReplies")
     .withIndex("by_message", (q) => q.eq("messageId", messageId))
     .unique();
 
@@ -426,11 +439,12 @@ export const continuePreview = internalMutation({
 
 /** Tells apart two messages sent with the same client ID, without the text. */
 async function digestOf(
-  { messageId, text, mediaIds, postId }: {
+  { messageId, text, mediaIds, postId, storyId }: {
     messageId: Id<"messages">;
     text: string;
     mediaIds: Id<"media">[];
     postId?: Id<"posts">;
+    storyId?: Id<"stories">;
   },
 ) {
   // Written like this for up to one photo since before there could be more.
@@ -439,7 +453,13 @@ async function digestOf(
     "SHA-256",
     // The ID keeps equal messages from having equal digests.
     new TextEncoder().encode(
-      JSON.stringify([messageId, photos, text, ...(postId ? [postId] : [])]),
+      JSON.stringify([
+        messageId,
+        photos,
+        text,
+        ...(postId ? [postId] : []),
+        ...(storyId ? [{ storyId }] : []),
+      ]),
     ),
   );
   return Array.from(new Uint8Array(bytes), (byte) =>
@@ -455,7 +475,8 @@ async function sentDigestOf(ctx: QueryCtx, message: Doc<"messages">) {
   const photos = await photosOf(ctx, message);
   const mediaIds = photos.map(({ mediaId }) => mediaId);
   const postId = (await findShared(ctx, messageId))?.postId;
-  return await digestOf({ messageId, text, mediaIds, postId });
+  const storyId = (await findReplied(ctx, messageId))?.storyId;
+  return await digestOf({ messageId, text, mediaIds, postId, storyId });
 }
 
 const inboxRow = v.object({
@@ -620,6 +641,8 @@ const messageRow = v.object({
   photo: v.optional(v.object({ ratio: v.number() })),
   // Only when the message shares a post. Null once that isn't available.
   post: v.optional(v.union(sharedPostView, v.null())),
+  // Only when the message replies to a story. Null once that isn't available.
+  story: v.optional(v.union(repliedStoryView, v.null())),
   reactions: reactionsView,
   createdAt: v.number(),
   // Only on the viewer's own messages.
@@ -633,7 +656,7 @@ async function rowsFor(
   page: Doc<"messages">[],
 ) {
   const hidden = await hiddenAmong(ctx, side, page);
-  const { sharedPost } = viewsFor(ctx, side.profileId);
+  const { sharedPost, repliedStory } = viewsFor(ctx, side.profileId);
   const rows = await Promise.all(
     page.map(async (row) => {
       if (hidden.has(row._id)) return null;
@@ -649,6 +672,8 @@ async function rowsFor(
         ),
       );
       const shared = row.mediaId ? null : await findShared(ctx, row._id);
+      const replied =
+        row.mediaId || shared ? null : await findReplied(ctx, row._id);
       return {
         id: row._id,
         outgoing,
@@ -657,6 +682,7 @@ async function rowsFor(
         batch: visible.length > 0 && (await isBatch(ctx, row)),
         photo: photos[0] && { ratio: photos[0].ratio },
         post: shared ? await sharedPost(shared.postId) : undefined,
+        story: replied ? await repliedStory(replied.storyId) : undefined,
         reactions: await reactionsFor(ctx, row._id, side.profileId),
         createdAt: row._creationTime,
         clientId: outgoing ? row.clientId : undefined,
@@ -794,11 +820,13 @@ export const send = mutation({
     mediaId: v.optional(v.id("media")),
     // Shares a post, on its own: without a text or photos.
     postId: v.optional(v.id("posts")),
+    // Replies to one of the recipient's stories, with only a text.
+    storyId: v.optional(v.id("stories")),
     // Chosen by the phone, so a retried send can't arrive twice.
     clientId: v.string(),
   },
   returns: v.id("messages"),
-  handler: async (ctx, { to, clientId, mediaId, postId, ...args }) => {
+  handler: async (ctx, { to, clientId, mediaId, postId, storyId, ...args }) => {
     const viewer = await requireViewer(ctx);
     const mediaIds = args.mediaIds ?? (mediaId ? [mediaId] : []);
     if (mediaIds.length > maxPhotos)
@@ -807,6 +835,8 @@ export const send = mutation({
       throw new ConvexError("That photo can’t be used.");
     if (postId && (args.text.trim() || mediaIds.length))
       throw new ConvexError("Posts are shared in a message of their own.");
+    if (storyId && (postId || mediaIds.length))
+      throw new ConvexError("You can only reply to a story with text.");
     const delivered = await ctx.db
       .query("messages")
       .withIndex("by_sender_and_client", (q) =>
@@ -821,7 +851,7 @@ export const send = mutation({
       if (
         delivered.conversationId !== side?.conversationId ||
         (await sentDigestOf(ctx, delivered)) !==
-          (await digestOf({ messageId, text, mediaIds, postId }))
+          (await digestOf({ messageId, text, mediaIds, postId, storyId }))
       )
         throw new ConvexError("This message was already sent differently.");
       return delivered._id;
@@ -837,10 +867,12 @@ export const send = mutation({
       const side = await findSide(ctx, viewer._id, to);
       const { messageId, digest } = deleted;
       const same = digest
-        ? digest === (await digestOf({ messageId, text, mediaIds, postId }))
+        ? digest ===
+          (await digestOf({ messageId, text, mediaIds, postId, storyId }))
         : // From before digests, and before there could be several photos. Its
           // own photo went with it, so one that's still there is another.
           !postId &&
+          !storyId &&
           mediaIds.length < 2 &&
           !(mediaIds[0] && (await ctx.db.get("media", mediaIds[0])));
       if (deleted.conversationId !== side?.conversationId || !same)
@@ -857,6 +889,12 @@ export const send = mutation({
       );
     if (postId && !(await ctx.db.get("posts", postId)))
       throw new ConvexError("This post is no longer available.");
+    if (storyId) {
+      const story = await findVisibleStory(ctx, viewer._id, storyId, Date.now());
+      // The same answer for a story of someone else's as for one that's gone.
+      if (story?.authorId !== to)
+        throw new ConvexError("This story is no longer available.");
+    }
     await limit(ctx, "message", viewer._id);
     const chosen = await Promise.all(
       mediaIds.map((id) => ctx.db.get("media", id)),
@@ -895,6 +933,8 @@ export const send = mutation({
     });
     if (postId)
       await ctx.db.insert("sharedPosts", { messageId: lastMessageId, postId });
+    if (storyId)
+      await ctx.db.insert("storyReplies", { messageId: lastMessageId, storyId });
     for (const [position, id] of mediaIds.entries())
       if (position)
         await ctx.db.insert("messagePhotos", {
@@ -1082,6 +1122,8 @@ async function erase(ctx: MutationCtx, message: Doc<"messages">) {
   await dropReactions(ctx, messageId);
   const shared = await findShared(ctx, messageId);
   if (shared) await ctx.db.delete("sharedPosts", shared._id);
+  const replied = await findReplied(ctx, messageId);
+  if (replied) await ctx.db.delete("storyReplies", replied._id);
   await ctx.db.delete("messages", messageId);
   await ctx.db.insert("deletedMessages", {
     messageId,

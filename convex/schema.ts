@@ -300,7 +300,7 @@ export default defineSchema({
     .index("by_media", ["mediaId"])
     .index("by_sender_and_client", ["senderId", "clientId"]),
 
-  // The next nine are separate from `messages` for the same reason as the upload
+  // The next ten are separate from `messages` for the same reason as the upload
   // tables above.
 
   /**
@@ -322,6 +322,15 @@ export default defineSchema({
   sharedPosts: defineTable({
     messageId: v.id("messages"),
     postId: v.id("posts"),
+  }).index("by_message", ["messageId"]),
+
+  /**
+   * The story a message replies to, which is always the recipient's. Also only a
+   * reference, so nothing of the story stays once it's over or deleted.
+   */
+  storyReplies: defineTable({
+    messageId: v.id("messages"),
+    storyId: v.id("stories"),
   }).index("by_message", ["messageId"]),
 
   /** At most one for each member of the chat. */

@@ -1,3 +1,4 @@
+import { transformAsync } from "@babel/core";
 import path from "node:path";
 import { defineConfig } from "vitest/config";
 
@@ -35,6 +36,35 @@ export default defineConfig({
         test: {
           name: "app",
           include: ["tests/app/**/*.test.{ts,tsx}"],
+          setupFiles: ["tests/app/setup.ts"],
+        },
+      },
+      {
+        // Metro runs the React Compiler, which can read a value earlier than the
+        // code does. The tests above don't, as they change what the server has
+        // behind React's back, and compiled code then sees no reason to render.
+        plugins: [
+          {
+            name: "react-compiler",
+            enforce: "pre",
+            async transform(code, id) {
+              if (!/\/src\/.*\.tsx?$/.test(id)) return;
+              const result = await transformAsync(code, {
+                filename: id,
+                configFile: false,
+                babelrc: false,
+                sourceMaps: true,
+                parserOpts: { plugins: ["typescript", "jsx"] },
+                plugins: ["babel-plugin-react-compiler"],
+              });
+              return { code: result!.code!, map: result!.map };
+            },
+          },
+        ],
+        resolve: { alias: { "@": path.resolve(__dirname, "src") } },
+        test: {
+          name: "compiled",
+          include: ["tests/compiled/**/*.test.tsx"],
           setupFiles: ["tests/app/setup.ts"],
         },
       },

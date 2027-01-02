@@ -8,6 +8,12 @@ export type ServerTime = {
   earliest: number;
   /** The best guess. The same as `earliest` once it's sure. */
   best: number;
+  /**
+   * The latest it was ever taken to be, and counting on from there. Setting this
+   * phone's clock back doesn't undo it, only an answer from the server does. For
+   * what mustn't come back once it was over.
+   */
+  latest: number;
   /** False until the server was asked, whenever this phone can't tell. */
   isSure: boolean;
   /** Not sure, and the server can't be asked soon either. */
@@ -36,6 +42,8 @@ let anchor:
  * was ahead. Then it waits here, as a story that ended mustn't come back.
  */
 let peak = -Infinity;
+/** How far `latest` is ahead of what `performance.now()` says by itself. */
+let leap = -Infinity;
 /** The app wasn't in front all the time since `anchor`. */
 let wasAway = false;
 let isLost = false;
@@ -60,16 +68,30 @@ function tell() {
 
 export function readServerTime(): ServerTime {
   const wall = Date.now();
-  if (!anchor)
-    return { earliest: -Infinity, best: wall, isSure: false, isLost, held: 0 };
+  if (!anchor) {
+    const steady = performance.now();
+    leap = Math.max(leap, wall - steady);
+    const latest = steady + leap;
+    return {
+      earliest: -Infinity,
+      best: wall,
+      latest,
+      isSure: false,
+      isLost,
+      held: 0,
+    };
+  }
   const steady = anchor.server + performance.now() - anchor.steady;
   const byWall = anchor.server + wall - anchor.wall;
   const earliest = Math.max(peak, steady);
   const held = earliest - steady;
-  if (!wasAway || Math.abs(byWall - steady) <= tolerance)
-    return { earliest, best: earliest, isSure: true, isLost: false, held };
+  const isSure = !wasAway || Math.abs(byWall - steady) <= tolerance;
+  if (!isSure) leap = Math.max(leap, byWall - steady);
+  const latest = Math.max(earliest, steady + leap);
+  if (isSure)
+    return { earliest, best: earliest, latest, isSure, isLost: false, held };
   const best = Math.max(earliest, byWall);
-  return { earliest, best, isSure: false, isLost, held };
+  return { earliest, best, latest, isSure, isLost, held };
 }
 
 /** Starts to count anew from here, without any more or less doubt. */
@@ -178,6 +200,7 @@ async function ask() {
     server = isVague ? high : isRight ? wallNow : (low + high) / 2;
   }
   peak = before.earliest;
+  leap = -Infinity;
   anchor = { server, low, steady: steadyNow, wall: wallNow };
   wasAway = false;
   isLost = false;
@@ -222,6 +245,7 @@ export function followServerTime() {
     cancel();
     anchor = undefined;
     peak = -Infinity;
+    leap = -Infinity;
     wasAway = false;
     isLost = false;
     retryIn = firstRetry;
@@ -273,7 +297,11 @@ export function useServerTime(
   const wait = Math.min(
     every,
     ...ends
-      .flatMap((end) => [end - time.best, end - time.earliest])
+      .flatMap((end) => [
+        end - time.best,
+        end - time.earliest,
+        end - time.latest,
+      ])
       .filter((left) => left > 0),
   );
   const next = time.best + wait;

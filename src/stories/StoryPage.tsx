@@ -13,6 +13,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
+  Keyboard,
+  KeyboardAvoidingView,
   Pressable,
   StyleSheet,
   Text,
@@ -24,6 +26,7 @@ import { RoundButton } from "./RoundButton";
 import { useServerNow } from "./server-time";
 import { StoryLike } from "./StoryLike";
 import { StoryProgress } from "./StoryProgress";
+import { StoryReply } from "./StoryReply";
 import { StoryVideo } from "./StoryVideo";
 import { setSoundOff, useSoundOff } from "@/video/sound";
 import { StoryViewers } from "./StoryViewers";
@@ -39,6 +42,14 @@ type Props = {
   isPaused: boolean;
   /** It may be over, so it's out of sight until that's known. */
   isCovered: boolean;
+  /** A dialog is open about a reply that lost its story. */
+  isRecovering: boolean;
+  /** Whether the member can write to its author, which takes both following. */
+  canReply: boolean;
+  /** What's written about this story and not sent yet. */
+  draft: string;
+  onDraft: (text: string) => void;
+  onReply: (text: string) => void;
   onPause: (isPaused: boolean) => void;
   onNext: () => void;
   onPrevious: () => void;
@@ -56,6 +67,11 @@ export function StoryPage({
   count,
   isPaused,
   isCovered,
+  isRecovering,
+  canReply,
+  draft,
+  onDraft,
+  onReply,
   onPause,
   onNext,
   onPrevious,
@@ -77,12 +93,13 @@ export function StoryPage({
   const [isHeld, setHeld] = useState(false);
   /** Something of this story's is open above it. */
   const [open, setOpen] = useState<"viewers" | "delete">();
-  const isInView = useIsInView() && !isCovered;
+  const [isWriting, setWriting] = useState(false);
+  const isInView = useIsInView() && !isCovered && !isRecovering;
   const isReadOut = useScreenReader();
   // While the screen is being read out, a video waits to be started.
   const [isAskedFor, setAskedFor] = useState(false);
   const isStopped = isReadOut ? !video || !isAskedFor : isPaused;
-  const isWanted = isInView && !isStopped && !isHeld && !open;
+  const isWanted = isInView && !isStopped && !isHeld && !open && !isWriting;
   const isRunning = isLoaded && isWanted;
 
   const markSeen = useMutation(api.stories.view);
@@ -143,6 +160,14 @@ export function StoryPage({
       paddingRight: insets.right + 12,
     },
   ];
+  const like =
+    liked !== undefined &&
+    (isLoaded ? (
+      <StoryLike id={id} liked={liked} />
+    ) : (
+      // Keeps its place, so the field doesn't change its size.
+      <View pointerEvents="none" style={styles.noLike} />
+    ));
   return (
     <View style={{ flex: 1 }}>
       {!photo.failed && !hasVideoFailed && (
@@ -196,6 +221,16 @@ export function StoryPage({
           style={{ flex: 2 }}
         />
       </View>
+      {isWriting && (
+        // A tap next to the field only ends the writing.
+        <Pressable
+          testID="story-stop-writing"
+          accessibilityRole="button"
+          accessibilityLabel="Close keyboard"
+          onPress={() => Keyboard.dismiss()}
+          style={styles.shade}
+        />
+      )}
       {(hasFailed || !isLoaded) && (
         <View style={styles.center} pointerEvents="box-none">
           {hasFailed ? (
@@ -315,13 +350,33 @@ export function StoryPage({
           />
         </View>
       )}
-      {!author.own && liked !== undefined && isLoaded && (
-        <View
+      {!author.own && (
+        <KeyboardAvoidingView
+          // Over the photo, which keeps its size.
+          behavior="padding"
+          // The keyboard covers the bottom inset, so there's no space for it.
+          keyboardVerticalOffset={-insets.bottom}
           pointerEvents="box-none"
-          style={[bottom, { justifyContent: "flex-end" }]}
+          style={styles.raised}
         >
-          <StoryLike id={id} liked={liked} />
-        </View>
+          <View pointerEvents="box-none" style={[bottom, styles.reply]}>
+            {canReply || isWriting ? (
+              <StoryReply
+                username={author.username}
+                value={draft}
+                isWriting={isWriting}
+                isBehindDialog={isRecovering}
+                onChange={onDraft}
+                onWriting={setWriting}
+                onSend={onReply}
+              >
+                {like}
+              </StoryReply>
+            ) : (
+              like
+            )}
+          </View>
+        </KeyboardAvoidingView>
       )}
       {open === "viewers" && (
         <StoryViewers id={id} onClose={() => setOpen(undefined)} />
@@ -332,6 +387,11 @@ export function StoryPage({
 
 const styles = StyleSheet.create({
   zones: { ...StyleSheet.absoluteFill, flexDirection: "row" },
+  shade: { ...StyleSheet.absoluteFill, backgroundColor: "#0006" },
+  raised: { ...StyleSheet.absoluteFill, justifyContent: "flex-end" },
+  // The buttons stay at the last line of a longer text.
+  reply: { justifyContent: "flex-end", alignItems: "flex-end" },
+  noLike: { width: 44, height: 44 },
   center: {
     ...StyleSheet.absoluteFill,
     alignItems: "center",

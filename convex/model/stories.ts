@@ -17,6 +17,18 @@ export const canSeeStories = async (
 export const isOver = ({ expiresAt }: Doc<"stories">, now: number) =>
   expiresAt <= now;
 
+/** A story, if it's still there and the member may see it. */
+export async function findVisibleStory(
+  ctx: QueryCtx,
+  viewerId: Id<"profiles">,
+  id: Id<"stories">,
+  now: number,
+) {
+  const story = await ctx.db.get("stories", id);
+  if (!story || isOver(story, now)) return null;
+  return (await canSeeStories(ctx, viewerId, story.authorId)) ? story : null;
+}
+
 /** A member's stories that can still be seen, by age. */
 export const activeStories = (
   ctx: QueryCtx,

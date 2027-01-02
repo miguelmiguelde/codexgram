@@ -4,6 +4,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { forgetAlerts } from "@/alert";
+import { followServerTime, renewServerTime } from "@/stories/server-time";
 import ChatScreen from "@/app/chat/[id]";
 import { OutboxProvider, useOutbox } from "@/chat/Outbox";
 import type { Post } from "@/feed/posts";
@@ -33,6 +34,8 @@ const clearMemoryCache = vi.fn(async () => true);
 /** The messages the server has, which a test can change. */
 let history = { results: [] as object[], status: "Exhausted", loadMore: vi.fn() };
 
+vi.mock("@/Notice", () => ({ useNotice: () => () => {} }));
+vi.mock("@/config", () => ({ config: { convexSiteUrl: "https://test" } }));
 vi.mock("@/feed/use-photo-upload", () => ({
   usePhotoUpload: () => ({ send: upload, verify }),
 }));
@@ -63,9 +66,14 @@ const takeRecovered = vi.fn(() => void (recovered = undefined));
 vi.mock("@/feed/FeedSession", () => ({
   useFeedSession: () => ({ viewer: { username: "ana" }, recovered, takeRecovered }),
 }));
-vi.mock("@/session/ConvexSession", () => ({
-  useSessionState: () => ({ userId: "u1", photoToken: { peek: () => "t" } }),
-}));
+vi.mock("@/session/ConvexSession", () => {
+  const { signal } = new AbortController();
+  const photoToken = { peek: () => "t" };
+  return { useSessionState: () => ({ userId: "u1", signal, photoToken }) };
+});
+/** Who the server says has an ID right now. */
+const findRecipient = vi.fn();
+vi.mock("@/chat/recipient", () => ({ useFindRecipient: () => findRecipient }));
 /** What's being saved belongs to it, so each test has its own. */
 let session = new AbortController();
 /** Adds one to the gallery, and is told where it is. */
@@ -921,6 +929,321 @@ test("iOS waits for the menu to be gone, or its next dialog would be lost", asyn
   expect(alert).not.toHaveBeenCalled();
   await tap("modal-gone");
   expect(alert.mock.calls.map(([title]) => title)).toEqual(["Delete this photo?"]);
+});
+
+describe.each(["ios", "android"])("a reply to a story on %s", (os) => {
+  const story = {
+    id: "story1",
+    photo: "/story-photos/story1/full",
+    isVideo: false,
+    expiresAt: Date.now() + 60_000,
+  };
+  const row = (extra: object) => ({
+    id: "m1",
+    outgoing: false,
+    text: "Nice!",
+    photos: [],
+    batch: false,
+    createdAt: 1000,
+    reactions: { mine: null, theirs: null },
+    story,
+    ...extra,
+  });
+  const spoken = (key = "m1") => find(`bubble-${key}`)!.getAttribute("aria-label");
+  beforeEach(() => void (phoneOs.OS = os));
+  afterEach(() => {
+    vi.useRealTimers();
+    // Forgets what the time was.
+    vi.stubGlobal("fetch", () => Promise.reject(new Error()));
+    followServerTime()();
+    vi.unstubAllGlobals();
+  });
+
+  test("shows the story's own photo above the text, and whose it is", async () => {
+    await receive([row({})]);
+    const card = find("replied-story-story1")!;
+    expect(card.textContent).toBe("Your storyPhoto");
+    expect(card.querySelector("img")!.getAttribute("alt")).toBe(story.photo);
+    expect(shown()).toContain("Nice!");
+    expect(spoken()).toMatch(/^bob: Reply to your story, photo, Nice!, /);
+    await receive([
+      row({ outgoing: true, clientId: "c1", story: { ...story, isVideo: true } }),
+    ]);
+    expect(find("replied-story-story1")!.textContent).toBe("bob’s storyVideo");
+    expect(spoken("c1")).toMatch(/^You: Reply to bob’s story, video, Nice!, /);
+  });
+
+  test("keeps only the text once the story is gone", async () => {
+    await receive([row({})]);
+    await receive([row({ story: null })]);
+    expect(find("story-unavailable")!.textContent).toBe(
+      "Your storyStory unavailable",
+    );
+    expect(shown()).toContain("Nice!");
+    expect(document.querySelector("img")).toBe(null);
+    expect(spoken()).toMatch(/^bob: Reply to your story, Story unavailable, Nice!, /);
+  });
+
+  test("its time is up even if the server doesn't say so", async () => {
+    vi.useFakeTimers();
+    await receive([row({ story: { ...story, expiresAt: Date.now() + 5000 } })]);
+    await act(() => vi.advanceTimersByTimeAsync(4900));
+    expect(find("replied-story-story1")).not.toBe(null);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(find("replied-story-story1")).toBe(null);
+    expect(document.querySelector("img")).toBe(null);
+    expect(shown()).toContain("Nice!");
+  });
+
+  test("its photo stays away when the phone's clock is set back", async () => {
+    vi.useFakeTimers();
+    const expiresAt = Date.now() + 5000;
+    await receive([row({ story: { ...story, expiresAt } })]);
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(find("replied-story-story1")).toBe(null);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await act(async () => renewServerTime());
+    expect(find("replied-story-story1")).toBe(null);
+    // The same in a chat that's opened anew.
+    await act(async () => root.render(null));
+    await receive([row({ story: { ...story, expiresAt } })]);
+    expect(find("replied-story-story1")).toBe(null);
+    expect(shown()).toContain("Nice!");
+  });
+
+  test.each([story, null])("can be reacted to and deleted like any", async (story) => {
+    await receive([row({ outgoing: true, clientId: "c1", story })]);
+    await hold("bubble-c1");
+    await tap("react-heart");
+    if (find("modal-gone")) await tap("modal-gone");
+    expect(react.mock.calls).toEqual([[{ id: "m1", emoji: "❤️" }]]);
+    await hold("bubble-c1");
+    await tap("menu-delete");
+    if (find("modal-gone")) await tap("modal-gone");
+    await press("Delete for everyone");
+    await press("Delete");
+    expect(remove).toHaveBeenCalledWith({ id: "m1", scope: "everyone" });
+  });
+
+  test("a backend from before them sends just the text", async () => {
+    await receive([row({ story: undefined })]);
+    expect(find("story-unavailable")).toBe(null);
+    expect(spoken()).toMatch(/^bob: Nice!, /);
+  });
+
+  describe("that isn't sent", () => {
+    let outbox!: ReturnType<typeof useOutbox>;
+    const seeOutbox = (now: typeof outbox) => void (outbox = now);
+    function Outbox() {
+      seeOutbox(useOutbox());
+      return null;
+    }
+    const bob = { id: "b0b0b0b0b0b0b0b0b0", username: "bob" } as Profile;
+    beforeEach(async () => {
+      findRecipient.mockReset().mockImplementation(async () => ({
+        status: "known",
+        person: bob,
+        canSend,
+      }));
+      deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+      await act(async () =>
+        root.render(
+          <OutboxProvider>
+            <Outbox />
+            <ChatScreen />
+          </OutboxProvider>,
+        ),
+      );
+      await act(async () => outbox.reply(bob, story as never, "Nice!"));
+    });
+    const options = () => buttons().map(({ text }) => text);
+
+    test("is in the chat, and can be tried again", async () => {
+      expect(find("replied-story-story1")).not.toBe(null);
+      expect(shown()).toContain("Not sent. Tap for options.");
+      await tap("bubble-client1");
+      expect(options()).toEqual(["Cancel", "Delete", "Try again"]);
+      await press("Try again");
+      expect(deliver.mock.calls.map(([{ clientId }]) => clientId)).toEqual([
+        "client1",
+        "client1",
+      ]);
+      expect(shown()).toBe("");
+    });
+
+    test("can only go as a message once the story is gone", async () => {
+      await act(async () => outbox.forgetStory(story.id as never));
+      expect(find("story-unavailable")).not.toBe(null);
+      await tap("bubble-client1");
+      expect(options()).toEqual(["Cancel", "Delete", "Send as message"]);
+      await press("Send as message");
+      expect(deliver.mock.lastCall![0]).toEqual({
+        clientId: "client2",
+        to: bob.id,
+        text: "Nice!",
+        mediaIds: [],
+      });
+    });
+
+    test("a message in its place stays if it's refused, to retry or delete", async () => {
+      await act(async () => outbox.forgetStory(story.id as never));
+      await tap("bubble-client1");
+      const said = () => alert.mock.lastCall![1];
+      expect(said()).toContain("To bob: “Nice!”");
+      deliver.mockRejectedValueOnce(new ConvexError("Nope."));
+      await press("Send as message");
+      expect(find("bubble-client1")).toBe(null);
+      expect(shown()).toContain("Nice!");
+      await tap("bubble-client2");
+      expect(said()).toBe("Nope.\n\nTo bob: “Nice!”");
+      expect(options()).toEqual(["Cancel", "Delete", "Try again"]);
+      await press("Try again");
+      expect(deliver.mock.calls.map(([{ clientId }]) => clientId)).toEqual([
+        "client1",
+        "client2",
+        "client2",
+      ]);
+      expect(shown()).toBe("");
+    });
+
+    test("isn't sent as a message under a name that's out of date", async () => {
+      await act(async () => outbox.forgetStory(story.id as never));
+      findRecipient.mockResolvedValue({ status: "unknown" });
+      await tap("bubble-client1");
+      await press("Send as message");
+      expect(alert.mock.lastCall![1]).toContain("couldn’t check who that is");
+      const person = { ...bob, username: "bobby" };
+      findRecipient.mockResolvedValue({ status: "known", person, canSend });
+      await press("Try again");
+      expect(alert.mock.lastCall![0]).toBe("Send to bobby as a message?");
+      expect(deliver).toHaveBeenCalledTimes(1);
+      await press("Send");
+      expect(deliver.mock.lastCall![0]).toMatchObject({ to: bob.id });
+      expect(deliver).toHaveBeenCalledTimes(2);
+    });
+
+    describe.each(["ios", "android"])("on %s", (os) => {
+      beforeEach(() => void (phoneOs.OS = os));
+      const ids = () => deliver.mock.calls.map(([{ clientId }]) => clientId);
+      const known = (username: string, canSend = true) =>
+        findRecipient.mockResolvedValue({
+          status: "known",
+          person: { ...bob, username },
+          canSend,
+        });
+      const title = () => alert.mock.lastCall![0];
+      const said = () => alert.mock.lastCall![1];
+
+      // Every way to send one that waits. Only one without its story is new.
+      describe.each([
+        ["a reply", "Try again", "reply", "client1", "client1"],
+        ["a reply without its story", "Send as message", "message", "client1", "client2"],
+        ["a refused message", "Try again", "message", "client2", "client2"],
+      ])("%s", (what, option, kind, waiting, next) => {
+        let before: string[];
+        const start = async () => {
+          await tap(`bubble-${waiting}`);
+          await press(option);
+        };
+        const isKept = () => {
+          expect(ids()).toEqual(before);
+          expect(find(`bubble-${waiting}`)!.textContent).toContain("Nice!");
+          expect(shown()).toContain("Not sent. Tap for options.");
+        };
+        beforeEach(async () => {
+          if (what !== "a reply")
+            await act(async () => outbox.forgetStory(story.id as never));
+          if (what === "a refused message") {
+            deliver.mockRejectedValueOnce(new ConvexError("Nope."));
+            await tap("bubble-client1");
+            await press("Send as message");
+          }
+          before = ids();
+          findRecipient.mockClear();
+        });
+
+        test("goes to the account by its ID, under the name that's shown", async () => {
+          await start();
+          expect(findRecipient.mock.calls).toEqual([[bob.id]]);
+          expect(ids()).toEqual([...before, next]);
+          const message = deliver.mock.lastCall![0];
+          expect(message).toMatchObject({ to: bob.id, text: "Nice!" });
+          expect(message.storyId).toBe(kind === "reply" ? story.id : undefined);
+          expect(shown()).toBe("");
+        });
+
+        test("is asked about under a new name, again if that changes too", async () => {
+          known("bobby");
+          await start();
+          expect(title()).toBe(`Send to bobby as a ${kind}?`);
+          expect(said()).toContain(
+            "You wrote this to bob, whose username is now bobby.",
+          );
+          known("rob");
+          await press("Send");
+          expect(title()).toBe(`Send to rob as a ${kind}?`);
+          isKept();
+          await press("Cancel");
+          isKept();
+          await start();
+          await press("Send");
+          expect(ids()).toEqual([...before, next]);
+          expect(deliver.mock.lastCall![0].to).toBe(bob.id);
+        });
+
+        test("is kept offline, until it could be checked", async () => {
+          findRecipient.mockResolvedValue({ status: "unknown" });
+          await start();
+          expect(said()).toContain("couldn’t check who that is");
+          await press("Cancel");
+          isKept();
+          await start();
+          known("bob");
+          await press("Try again");
+          expect(ids()).toEqual([...before, next]);
+        });
+
+        test("is kept if the account is gone", async () => {
+          findRecipient.mockResolvedValue({ status: "gone" });
+          await start();
+          expect(said()).toContain("no longer available");
+          expect(options()).toEqual(["OK"]);
+          await press("OK");
+          isKept();
+        });
+
+        // A refused one was told so already, and the server decides again.
+        if (what !== "a refused message")
+          test("is kept if they no longer follow each other", async () => {
+            known("bob", false);
+            await start();
+            expect(said()).toContain("once you both follow each other");
+            await press("OK");
+            isKept();
+          });
+      });
+    });
+
+    test("offers no retry once its story is over by the phone's clock", async () => {
+      const over = { ...story, id: "story2", expiresAt: Date.now() - 60_000 };
+      deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+      await act(async () => outbox.reply(bob, over as never, "Late"));
+      expect(find("replied-story-story2")).toBe(null);
+      await tap("bubble-client2");
+      expect(options()).toEqual(["Cancel", "Delete", "Send as message"]);
+    });
+
+    test("has nothing to offer but deleting without following", async () => {
+      await act(async () => {
+        canSend = false;
+        outbox.forgetStory(story.id as never);
+      });
+      await tap("bubble-client1");
+      expect(options()).toEqual(["Cancel", "Delete"]);
+      await press("Delete");
+      expect(shown()).toBe("");
+    });
+  });
 });
 
 describe("a shared post", () => {

@@ -3,6 +3,7 @@ import { preparePhoto } from "@/photos/prepare";
 import type { Post } from "@/feed/posts";
 import type { Profile } from "@/feed/profiles";
 import type { Photo } from "@/photos/picker";
+import type { RepliedStory } from "@/stories/replied-story";
 import { ConvexError } from "convex/values";
 import type { Id } from "../../convex/_generated/dataModel";
 import { sharedPost, type SharedPost } from "./shared-post";
@@ -28,6 +29,19 @@ export type Outgoing = {
     /** Null once the post is gone. Then it can only be discarded. */
     preview: SharedPost | null;
   };
+  /** The story its text replies to. */
+  reply?: {
+    storyId: Id<"stories">;
+    /** Whose story it is, and kept for the same reason. */
+    person: Profile;
+    /** Null once the story is gone. Then it can't be sent as a reply. */
+    preview: RepliedStory | null;
+  };
+  /**
+   * Who it's for, if it was a reply that lost its story. Kept like the `person`
+   * of a reply, so it isn't lost either if it's refused.
+   */
+  alone?: Profile;
   /** The photos it was last sent with. The server may have the message already. */
   offered?: readonly Id<"media">[];
   createdAt: number;
@@ -51,9 +65,17 @@ type Server = {
     text: string;
     mediaIds: Id<"media">[];
     postId?: Id<"posts">;
+    storyId?: Id<"stories">;
   }) => Promise<Id<"messages">>;
   /** Removes uploads whose message was given up, unless it was sent after all. */
   abandon: (mediaIds: Id<"media">[]) => Promise<unknown>;
+  /** A reply to someone's story arrived, or wasn't sent. */
+  onReplied: (
+    person: Profile,
+    isSent: boolean,
+    /** It went without its story, as a message of its own. */
+    isAlone: boolean,
+  ) => void;
   newId: () => string;
 };
 
@@ -76,6 +98,16 @@ export const shareKey = (to: Id<"profiles">, postId: Id<"posts">) =>
   `${to}/${postId}`;
 
 const postGone = "This post is no longer available.";
+const storyGone = "This story is no longer available.";
+const notSent = "The story was closed before this was sent.";
+
+/** Why it's no use to send a message as it is, if what it's about is gone. */
+const goneError = ({ share, reply }: Outgoing) =>
+  share?.preview === null
+    ? postGone
+    : reply?.preview === null
+      ? storyGone
+      : undefined;
 
 // How many delivered photos to remember. Older ones load from the server.
 const maxRemembered = 100;
@@ -131,6 +163,10 @@ export class OutboxQueue {
 
   getState = () => this.state;
 
+  /** As it is right now, if it wasn't sent or discarded. */
+  find = (clientId: string) =>
+    this.state.items.find((item) => item.clientId === clientId);
+
   /** `after` is the newest message on screen, in case this phone's clock is slow. */
   send = (
     to: Id<"profiles">,
@@ -172,9 +208,80 @@ export class OutboxQueue {
       ),
     });
 
-  private add(
+  /** Replies to someone's story, in the chat with them. */
+  reply = (person: Profile, story: RepliedStory, text: string) =>
+    this.add(person.id, {
+      text,
+      reply: { storyId: story.id, person, preview: story },
+    });
+
+  /** The same as `forgetPost`, for a story that was deleted or is over. */
+  forgetStory = (storyId: Id<"stories">) =>
+    this.update({
+      items: this.state.items.map((item) =>
+        item.reply?.storyId === storyId && item.reply.preview
+          ? {
+              ...item,
+              reply: { ...item.reply, preview: null },
+              error: item.delivering ? item.error : storyGone,
+            }
+          : item,
+      ),
+    });
+
+  /**
+   * Sends what a reply says by itself, as it can't be sent as one, or tries that
+   * again. `person` is who the member agreed to, which is the same account as
+   * before, but can have another name by now.
+   */
+  sendAlone = (clientId: string, person: Profile) => {
+    const item = this.find(clientId);
+    // Without an error it may still arrive as a reply.
+    if (!item?.error || person.id !== item.to) return;
+    if (item.alone) {
+      this.change(clientId, { alone: person });
+      return this.retry(clientId);
+    }
+    if (!item.reply) return;
+    this.discard(clientId);
+    return this.add(item.to, { text: item.text, alone: person });
+  };
+
+  /**
+   * Tries a reply that wasn't sent again, as the same message. `person` is who
+   * the member agreed to, as in `sendAlone`. Without its story it does nothing.
+   */
+  resendReply = (clientId: string, person: Profile) => {
+    const item = this.find(clientId);
+    if (!item?.error || !item.reply?.preview || person.id !== item.to) return;
+    this.change(clientId, { reply: { ...item.reply, person } });
+    return this.retry(clientId);
+  };
+
+  /**
+   * Keeps what was written about a story that went before it was sent, as a
+   * reply that failed. Returns its clientId, for what the member decides. With a
+   * `preview` the story may not be over after all, and `forgetStory` settles it.
+   */
+  keepReply = (
+    person: Profile,
+    storyId: Id<"stories">,
+    text: string,
+    preview: RepliedStory | null = null,
+  ) => {
+    const reply = { storyId, person, preview };
+    const error = preview ? notSent : storyGone;
+    return this.place(person.id, { text, reply, error }).clientId;
+  };
+
+  private add(...args: Parameters<OutboxQueue["place"]>) {
+    return this.enqueue(this.place(...args));
+  }
+
+  /** Puts it in the list, without sending it. */
+  private place(
     to: Id<"profiles">,
-    content: Pick<Outgoing, "text" | "share">,
+    content: Pick<Outgoing, "text" | "share" | "reply" | "alone" | "error">,
     photos: readonly Photo[] = [],
     after: number = 0,
   ) {
@@ -184,11 +291,7 @@ export class OutboxQueue {
       to,
       ...content,
       photos: photos.map((file) => ({ file, progress: 0 })),
-      createdAt: Math.max(
-        Date.now(),
-        after + 1,
-        (newest?.createdAt ?? 0) + 1,
-      ),
+      createdAt: Math.max(Date.now(), after + 1, (newest?.createdAt ?? 0) + 1),
     };
     this.update({
       items: [item, ...this.state.items],
@@ -199,12 +302,12 @@ export class OutboxQueue {
           }
         : this.state.sentPhotos,
     });
-    return this.enqueue(item);
+    return item;
   }
 
   retry = (clientId: string) => {
     const item = this.find(clientId);
-    if (!item?.error || item.share?.preview === null) return;
+    if (!item?.error || goneError(item)) return;
     // The same clientId, so it can't be delivered twice.
     this.change(clientId, { error: undefined });
     return this.enqueue({ ...item, error: undefined });
@@ -241,7 +344,7 @@ export class OutboxQueue {
 
   /** All at once, so a photo on screen is always either sending or delivered. */
   private settle(
-    { clientId, to, photos, share }: Outgoing,
+    { clientId, to, photos, share, reply, alone }: Outgoing,
     messageId: Id<"messages">,
   ) {
     const items = this.state.items.filter((item) => item.clientId !== clientId);
@@ -249,7 +352,12 @@ export class OutboxQueue {
       const shared = new Set(this.state.shared).add(shareKey(to, share.postId));
       return this.update({ items, shared });
     }
-    if (!photos.length) return this.update({ items });
+    if (!photos.length) {
+      this.update({ items });
+      const person = reply?.person ?? alone;
+      if (person) this.server.onReplied(person, true, !!alone);
+      return;
+    }
     const delivered = { ...this.state.delivered, [clientId]: messageId };
     const sentPhotos = { ...this.state.sentPhotos };
     const held = new Set(Array.from(this.held, (hold) => hold.clientId));
@@ -305,6 +413,10 @@ export class OutboxQueue {
         this.settle(item, messageId);
       } catch (error) {
         this.change(clientId, { error: errorMessage(error) });
+        // Not for one that was discarded.
+        const person = item.reply?.person ?? item.alone;
+        if (person && this.find(clientId))
+          this.server.onReplied(person, false, !!item.alone);
       }
       this.running.delete(clientId);
       if (this.lastTurn.get(to) === turn) this.lastTurn.delete(to);
@@ -314,13 +426,13 @@ export class OutboxQueue {
   }
 
   private async deliver(
-    { clientId, to, text, share }: Outgoing,
+    { clientId, to, text, share, reply }: Outgoing,
     mediaIds: Id<"media">[],
   ) {
     this.stopIfDiscarded(clientId);
     // It went while this was waiting for its turn.
-    if (this.find(clientId)?.share?.preview === null)
-      throw new ConvexError(postGone);
+    const gone = goneError(this.find(clientId)!);
+    if (gone) throw new ConvexError(gone);
     this.change(clientId, { delivering: true, offered: mediaIds });
     try {
       return await this.server.deliver({
@@ -330,6 +442,7 @@ export class OutboxQueue {
         mediaIds,
         // Left out otherwise, as an older backend would refuse it.
         ...(share && { postId: share.postId }),
+        ...(reply && { storyId: reply.storyId }),
       });
     } catch (error) {
       this.change(clientId, { delivering: false });
@@ -399,10 +512,6 @@ export class OutboxQueue {
   /** If this fails, the server removes them after a day. */
   private abandon(mediaIds: Id<"media">[]) {
     if (mediaIds.length) this.server.abandon(mediaIds).catch(() => {});
-  }
-
-  private find(clientId: string) {
-    return this.state.items.find((item) => item.clientId === clientId);
   }
 
   private change(clientId: string, values: Partial<Outgoing>) {

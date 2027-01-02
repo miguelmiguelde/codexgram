@@ -12,6 +12,7 @@ import { PushNotifications } from "@/notifications/PushNotifications";
 import { ProfileGate } from "@/ProfileGate";
 import { ConvexSession } from "@/session/ConvexSession";
 import { ShareProvider } from "@/share/Share";
+import { ReplyWatch } from "@/stories/ReplyWatch";
 import { StoriesProvider } from "@/stories/Stories";
 import { ClerkProvider, useAuth } from "@clerk/expo";
 import { tokenCache } from "@clerk/expo/token-cache";
@@ -112,6 +113,7 @@ function SessionRoutes() {
                   </ShareProvider>
                   <ProfileGate />
                   <OnlineStatus />
+                  <ReplyWatch />
                   <PushNotifications />
                 </OutboxProvider>
               </StoriesProvider>

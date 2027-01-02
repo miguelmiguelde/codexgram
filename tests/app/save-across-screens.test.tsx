@@ -66,6 +66,7 @@ const hasPhoto = (url: string) => {
   );
 };
 const deliver = vi.fn();
+vi.mock("@/Notice", () => ({ useNotice: () => () => {} }));
 vi.mock("convex/react", async (original) => ({
   ...(await original<object>()),
   useMutation: (mutation: Parameters<typeof getFunctionName>[0]) =>

@@ -1,4 +1,7 @@
+import { useOutbox } from "@/chat/Outbox";
 import { useFeedSession } from "@/feed/FeedSession";
+import type { Profile } from "@/feed/profiles";
+import { useNotice } from "@/Notice";
 import { MemberPhoto } from "@/photos/MemberPhoto";
 import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -9,10 +12,12 @@ import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api } from "../../convex/_generated/api";
 import { storyLifetime } from "../../convex/model/photos";
+import { repliedStory } from "./replied-story";
 import { RoundButton } from "./RoundButton";
 import { useServerTime } from "./server-time";
 import { StoryPage } from "./StoryPage";
 import { useClockWatch } from "./use-clock-watch";
+import { DraftWatch, useReplyDrafts } from "./use-reply-drafts";
 
 type Story = NonNullable<
   FunctionReturnType<typeof api.stories.byAuthor>
@@ -70,10 +75,28 @@ export function StoryViewer({ first, ...props }: Props) {
   // Until the server's time is sure, one that may be over is kept, but covered.
   const isLeft = (one: Story) => endOf(one) > time.earliest;
   const stories = (data?.stories ?? []).filter(isLeft);
+
+  const { drafts, write, lose, ...replies } = useReplyDrafts();
+  const written = Object.values(drafts);
+  const gone =
+    data === undefined
+      ? []
+      : written.filter(
+          (draft) =>
+            draft.author.id === idOf(person) &&
+            !stories.some(({ id }) => id === draft.story.id),
+        );
+  if (gone.length) lose(gone.map((draft) => draft.story.id));
+  // While the member is asked about one, everything stays where it is.
+  const isRecovering = replies.isRecovering || gone.length > 0;
+  const elsewhere = new Set(
+    written.map(({ author }) => author.id).filter((id) => id !== idOf(person)),
+  );
+
   let story = stories.find(({ id }) => id === at?.id);
   // Which one comes first depends on which are over.
   const isWaiting = !time.isSure && !at && stories.length > 0;
-  if (!story && stories.length && !isWaiting) {
+  if (!story && stories.length && !isWaiting && !isRecovering) {
     // The first time, or the one that was open is gone.
     story = at
       ? stories.find(({ createdAt }) => createdAt > at.createdAt)
@@ -86,6 +109,14 @@ export function StoryViewer({ first, ...props }: Props) {
     }
   }
   const index = story ? stories.indexOf(story) : -1;
+
+  const { reply } = useOutbox();
+  const notify = useNotice();
+  // Given the author, as the compiler takes `data!` in here to mean that it's
+  // always there, and reads it while it still loads.
+  function writeAbout(author: Profile, one: Story, text: string) {
+    write({ story: repliedStory(one), author, text });
+  }
 
   const isClosed = useRef(false);
   function close() {
@@ -102,11 +133,14 @@ export function StoryViewer({ first, ...props }: Props) {
     else setPlace({ person: target, isBack, round: 0 });
   }
   function goOn() {
+    // A video can still report its end.
+    if (isRecovering) return;
     const after = stories.at(index + 1);
     if (index + 1 < stories.length && after) goTo(after);
     else goToPerson(person + 1);
   }
   function goBack() {
+    if (isRecovering) return;
     if (index > 0) goTo(stories[index - 1]);
     else if (person > 0) goToPerson(person - 1, true);
     // There's nothing before it, so it starts over.
@@ -121,8 +155,8 @@ export function StoryViewer({ first, ...props }: Props) {
     skip.current = () => goToPerson(person + (isBack ? -1 : 1), isBack);
   });
   useEffect(() => {
-    if (isOver && !isUnavailable) skip.current?.();
-  }, [isOver, isUnavailable, person]);
+    if (isOver && !isUnavailable && !isRecovering) skip.current?.();
+  }, [isOver, isUnavailable, isRecovering, person]);
 
   useClockWatch();
 
@@ -139,6 +173,14 @@ export function StoryViewer({ first, ...props }: Props) {
       onAccessibilityEscape={close}
     >
       <StatusBar style="light" />
+      {Array.from(elsewhere, (authorId) => (
+        <DraftWatch
+          key={authorId}
+          authorId={authorId}
+          drafts={written.filter(({ author }) => author.id === authorId)}
+          onLost={lose}
+        />
+      ))}
       {story && upcoming && (
         // Loaded ahead, out of sight. For a video it's the first frame.
         <MemberPhoto
@@ -168,6 +210,16 @@ export function StoryViewer({ first, ...props }: Props) {
             count={stories.length}
             isPaused={isPaused}
             isCovered={!time.isSure}
+            isRecovering={isRecovering}
+            canReply={!!data.canReply}
+            draft={drafts[story.id]?.text ?? ""}
+            onDraft={(text) => writeAbout(data.author, story, text)}
+            onReply={(text) => {
+              // Before sending, which says so once it has arrived.
+              notify("Sending reply…");
+              void reply(data.author, repliedStory(story), text);
+              writeAbout(data.author, story, "");
+            }}
             onPause={setPaused}
             onNext={goOn}
             onPrevious={goBack}
@@ -176,7 +228,10 @@ export function StoryViewer({ first, ...props }: Props) {
         </View>
       ) : null}
       {(!story || !time.isSure) && (
-        <Waiting isUnavailable={!!isUnavailable} onClose={close} />
+        <Waiting
+          isUnavailable={!!isUnavailable || (isRecovering && !story)}
+          onClose={close}
+        />
       )}
     </View>
   );

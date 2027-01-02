@@ -286,6 +286,7 @@ const outbox = (deliver: () => Promise<Id<"messages">>) => {
     verify: async () => null,
     deliver,
     abandon: async () => null,
+    onReplied: () => {},
     newId: () => `c${++sent}`,
   });
 };
