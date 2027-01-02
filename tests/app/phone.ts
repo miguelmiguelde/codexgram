@@ -133,6 +133,12 @@ class File {
     const start = text.startsWith("broken") ? [1, 2, 3] : [0xff, 0xd8, 0xff];
     return { readBytes: async () => new Uint8Array(start), close() {} };
   }
+  async copy(to: File) {
+    if (!this.exists) throw new Error("No such file");
+    const { text } = phone.files.get(this.uri)!;
+    attempt("write", to.uri);
+    phone.files.set(to.uri, { text, modifiedAt: Date.now() });
+  }
   delete() {
     attempt("delete", this.uri);
     if (!phone.files.delete(this.uri)) throw new Error("No such file");

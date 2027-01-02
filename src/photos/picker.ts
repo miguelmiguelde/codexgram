@@ -134,8 +134,13 @@ const handedOverFile = () => new File(Paths.cache, "chat-handed-over.json");
  * stays here until nothing of it is stored any more. See `dropTaken`.
  */
 const taken = new Set<string>();
-/** Those that a screen got since the app started. Their files are its own. */
-const handedOut = new Set<string>();
+/**
+ * What a screen got of those since the app started. The files are its own. Not
+ * those it only got to say that they're lost.
+ */
+const handedOut = new Map<string, readonly Photo[]>();
+/** Those whose gallery or camera hasn't answered yet, in this run of the app. */
+const unanswered = new Set<string>();
 
 /**
  * Deletes the videos of choices that no screen will ever get. Photos are small,
@@ -227,7 +232,8 @@ export function takeRecovered(id: string) {
  */
 async function dropTaken(evenNow = false) {
   await readTakenOnce();
-  if ((recordOwner() && !evenNow) || !taken.size) return;
+  if (recordOwner() && !evenNow) return;
+  if (!taken.size) return sweepCopies();
   const ids = new Set(taken);
   try {
     await updateRecovered((all) => without(all, ({ id }) => ids.has(id)));
@@ -243,6 +249,52 @@ async function dropTaken(evenNow = false) {
   // Those that couldn't be read yet are still needed.
   if (isTakenRead) await clearTaken().catch(() => {});
   for (const id of ids) taken.delete(id);
+  isSwept = false;
+  await sweepCopies();
+}
+
+/** Whether there's nothing to look for. Every new copy may end up unused. */
+let isSwept = false;
+
+/**
+ * Deletes the copies of recordings that no recovery will return any more: the
+ * camera's own answer was used instead, it was closed or failed, or the app
+ * closed while copying. If it can't be told which those are, all stay, and the
+ * next turn tries again.
+ */
+async function sweepCopies() {
+  if (isSwept || !isTakenRead) return;
+  try {
+    const copies = pickedFiles().filter(({ uri }) =>
+      /\/recovered-[\w-]+\.mp4$/.test(uri),
+    );
+    if (copies.length) {
+      const used = new Set(
+        [
+          // A preview or an upload may have these.
+          ...handedOut.values(),
+          ...(await readRecovered())
+            .filter(({ id }) => !taken.has(id))
+            .map(({ photos }) => photos),
+        ].flatMap((photos) => photos.map(({ uri }) => nameOf(uri))),
+      );
+      // Until the camera answers, a recovery can still need its copy.
+      const pending = new Set(
+        [...unanswered].map((id) => copyName(id, ".mp4")),
+      );
+      let isLeft = false;
+      for (const file of copies) {
+        const name = nameOf(file.uri);
+        if (used.has(name)) continue;
+        if (pending.has(name)) isLeft = true;
+        else file.delete();
+      }
+      if (isLeft) return;
+    }
+    isSwept = true;
+  } catch (error) {
+    console.warn("Couldn't delete the copies of recordings", error);
+  }
 }
 
 /**
@@ -403,6 +455,8 @@ async function open(
   const mine = startChoice();
   if (!mine) return [];
   const id = newId();
+  let photos: Photo[] = [];
+  unanswered.add(id);
   try {
     await inSettledTurn(async () => {
       // Signed out in the meantime.
@@ -432,17 +486,33 @@ async function open(
         if (left && choiceId(left) !== id) throw error;
       }
     });
-    if (currentChoice() !== mine) return [];
-    return await resultOf(launch);
+    if (currentChoice() === mine) photos = await resultOf(launch);
+  } catch (error) {
+    if (purpose.kind !== "post") throw error;
+    // Nothing is missing if a recovery found it, or is about to.
+    await inTurn(async () => {});
+    if (!handedOut.has(id)) throw error;
   } finally {
     await inSettledTurn(async () => {
+      unanswered.delete(id);
       // It has ended, so it mustn't be recovered even if it can't be cleared.
       if (recordOwner() === mine)
         await clearSaved().catch(() => void taken.add(id));
+      // A recovery didn't wait for the answer. Only one of them counts, or the
+      // same capture could be posted twice.
+      else if (purpose.kind === "post" && photos.length) {
+        const shown = handedOut.get(id);
+        if (shown) {
+          for (const photo of photos)
+            if (!shown.some(({ uri }) => uri === photo.uri)) dropCopy(photo);
+          photos = [];
+        } else taken.add(id);
+      }
       await dropTaken().catch(warnUnsaved);
     });
     endChoice(mine);
   }
+  return photos;
 }
 
 async function choose(
@@ -662,7 +732,7 @@ export async function recoverPhoto(
       ({ id }) => !delivered?.has(id) && !taken.has(id),
     );
     if (!found) return null;
-    handedOut.add(found.id);
+    if (found.photos.length) handedOut.set(found.id, found.photos);
     if (delivered) delivered.add(found.id);
     else {
       taken.add(found.id);
@@ -870,6 +940,10 @@ async function collect(saved: string, id: string, purpose: PickerPurpose) {
       kept = await savedDraft(purpose.draft);
     if (!chosen.length && cameraOpenedAt(saved))
       shot = await findCameraPhoto(saved, id, kept?.draft);
+    // Expo deletes the camera's file once it answers, which may be while this
+    // is in the preview or being uploaded.
+    if (shot?.photo && purpose.kind === "post" && unanswered.has(id))
+      shot = { photo: await ownCopy(id, shot.photo) };
   } catch (error) {
     await noting;
     throw error;
@@ -923,7 +997,10 @@ async function findCameraPhoto(
     };
   }
   const uri = newestSince(
-    files.filter((file) => !before.has(file.uri)),
+    files.filter(
+      // Its own copy may have been cut short by the app closing.
+      ({ uri }) => !before.has(uri) && nameOf(uri) !== copyName(id, uri),
+    ),
     0,
   )?.uri;
   if (!uri) return {};
@@ -931,6 +1008,28 @@ async function findCameraPhoto(
   // Nobody will ever see a recording that can't be opened.
   if (!photo) dropCopy({ uri, width: 0, height: 0, type: typeOf(uri) });
   return photo ? { photo } : { isUnclear: true };
+}
+
+/** The last one that was copied. It's read again if it couldn't be stored. */
+let copied: { id: string; photo: Photo } | undefined;
+const nameOf = (uri: string) => uri.split("/").at(-1)!;
+const copyName = (id: string, uri: string) =>
+  `recovered-${id.replace(/\W/g, "-")}.${uri.split(".").at(-1)}`;
+
+/** Throws if it can't be copied right now. */
+async function ownCopy(id: string, photo: Photo): Promise<Photo> {
+  if (copied?.id === id && new File(copied.photo.uri).exists)
+    return copied.photo;
+  const copy = new File(Paths.cache, "ImagePicker", copyName(id, photo.uri));
+  isSwept = false;
+  try {
+    await new File(photo.uri).copy(copy, { overwrite: true });
+  } catch (error) {
+    if (copy.exists) copy.delete();
+    throw error;
+  }
+  copied = { id, photo: { ...photo, uri: copy.uri } };
+  return copied.photo;
 }
 
 /** Of a file the camera made. */
