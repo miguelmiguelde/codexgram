@@ -14,6 +14,7 @@ import { NoticeProvider } from "@/Notice";
 import type { Photo } from "@/photos/picker";
 import { UnsentShares } from "@/share/UnsentShares";
 import { ReplyWatch } from "@/stories/ReplyWatch";
+import { readServerTime } from "@/stories/server-time";
 import { StoriesProvider, useStories } from "@/stories/Stories";
 import { setSoundOff } from "@/video/sound";
 import { players, playing } from "./expo-video";
@@ -1273,6 +1274,809 @@ describe("a phone whose clock is set, or that slept", () => {
     expect(label(`profile-${ben}`)).toBe("View ben’s profile");
     expect(label(`profile-${cat}`)).toBe("cat’s story, new");
   });
+
+  describe.each(["ios", "android"])(
+    "the clock is set back after a story was over, on %s",
+    (os) => {
+      beforeEach(() => void (platform.OS = os));
+      const ring = (id: string) => label(`profile-${id}`);
+      /** Away for a moment, in which something happens to the clock. */
+      const during = async (change: () => void) => {
+        await turn("background");
+        change();
+        await turn("active");
+      };
+      /** Sleeps for 2 hours. Then the clock goes back by as much, or other. */
+      const sleepAndSetBack = async (by = 2 * hour) => {
+        await during(() => sleep(2 * hour));
+        await during(() => setClock(-by));
+      };
+
+      // By as much as it slept, the clock looks right again.
+      test.each([2 * hour, 2 * hour + 500, 90 * minute, 5 * hour, 3 * day])(
+        "offline its ring stays away (by %s)",
+        async (by) => {
+          server = {
+            [ben]: [ending("b1", hour)],
+            [cat]: [ending("c1", 9 * hour)],
+            [ana]: [ending("a1", hour)],
+          };
+          await render(<Row />);
+          expect(ring(ben)).toBe("ben’s story, new");
+          offline();
+          const isGone = () => {
+            expect(ring(ben)).toBe("View ben’s profile");
+            expect(find("own-story")).toBe(null);
+          };
+          await during(() => sleep(2 * hour));
+          isGone();
+          await during(() => setClock(-by));
+          isGone();
+          // Nor in a row that's opened anew, or after coming back again.
+          await render(<div />);
+          await render(<Row />);
+          isGone();
+          await pass(minute);
+          isGone();
+          await during(() => {});
+          isGone();
+          // The other is still on, if the time is known.
+          if (by <= 2 * hour + 500 && by >= 2 * hour)
+            expect(ring(cat)).toBe("cat’s story, new");
+          // The server agrees in the end.
+          online();
+          await pass(31_000);
+          isGone();
+          expect(ring(cat)).toBe("cat’s story, new");
+        },
+      );
+
+      test("the same while the app is in front", async () => {
+        server = { [ben]: [ending("b1", hour)], [cat]: [ending("c1", day)] };
+        await render(<Row />);
+        offline();
+        await during(() => sleep(2 * hour));
+        setClock(-2 * hour);
+        await render();
+        expect(ring(ben)).toBe("View ben’s profile");
+        await pass(minute);
+        expect(ring(ben)).toBe("View ben’s profile");
+        await during(() => {});
+        expect(ring(ben)).toBe("View ben’s profile");
+        expect(ring(cat)).toBe("cat’s story, new");
+      });
+
+      test("sleeping again counts from there", async () => {
+        server = { [ben]: [ending("b1", 3 * hour)], [cat]: [ending("c1", day)] };
+        await render(<Row />);
+        offline();
+        await sleepAndSetBack();
+        // 2 hours of its 3 have passed.
+        expect(ring(ben)).toBe("ben’s story, new");
+        await sleepAndSetBack();
+        expect(ring(ben)).toBe("View ben’s profile");
+        expect(ring(cat)).toBe("cat’s story, new");
+        // And so does the time in front.
+        for (let i = 0; i < 20; i++) {
+          expect(ring(cat)).toBe("cat’s story, new");
+          await pass(hour);
+        }
+        await pass(1);
+        expect(ring(cat)).toBe("View cat’s profile");
+      });
+
+      test("it takes up no room any more", async () => {
+        server = { [ana]: [ending("a1", hour)] };
+        for (let i = 2; i <= 30; i++)
+          server[ana].push(ending(`a${i}`, 9 * hour));
+        await render(<Row />);
+        expect(label("own-story")).toBe("Your story, 30 photos or videos");
+        offline();
+        await sleepAndSetBack();
+        await tap("add-story");
+        // Instead of a dialog that there's no room.
+        expect(find("story-gallery")!.textContent).toContain("up to 1)");
+      });
+
+      test("the answer after that is taken for what it says", async () => {
+        // An answer leaves out the milliseconds.
+        vi.setSystemTime(Math.floor(Date.now() / 1000) * 1000 + 900);
+        server = { [ben]: [ending("b1", 2 * hour - 600)] };
+        await render(<Row />);
+        offline();
+        await during(() => sleep(2 * hour));
+        online();
+        await during(() => setClock(-2 * hour));
+        expect(fetch).toHaveBeenCalledTimes(3);
+        expect(ring(ben)).toBe("View ben’s profile");
+      });
+
+      test("it comes back if the server says that only the clock was wrong", async () => {
+        server = { [ben]: [ending("b1", hour)], [ana]: [ending("a1", hour)] };
+        await render(<Row />);
+        offline();
+        await during(() => setClock(2 * hour));
+        await during(() => setClock(-2 * hour));
+        expect(ring(ben)).toBe("View ben’s profile");
+        // It's still asked, although the clock looks right.
+        await pass(minute);
+        expect(ring(ben)).toBe("View ben’s profile");
+        online();
+        await pass(30_000);
+        expect(ring(ben)).toBe("ben’s story, new");
+        expect(label("own-story")).toBe("Your story, 1 photo or video");
+        // Until its time is really up.
+        await pass(hour);
+        expect(ring(ben)).toBe("View ben’s profile");
+      });
+
+      test.each([false, true])(
+        "offline the viewer goes on to what's still on (video: %s)",
+        async (isVideo) => {
+          const video = { path: "/v", duration: 10 };
+          server = {
+            [ben]: [
+              { ...ending("b1", hour), ...(isVideo && { video }) },
+              ending("b2", 9 * hour),
+            ],
+          };
+          slow.add("b1");
+          await open(ben);
+          expect(shown()).toBe("b1");
+          offline();
+          await during(() => sleep(2 * hour));
+          expect(isCovered()).toBe(true);
+          await during(() => setClock(-2 * hour));
+          await pass(1000);
+          expect(playing()).toHaveLength(0);
+          expect(shown()).toBe("b2");
+          expect(isCovered()).toBe(false);
+          expect(label("story-photo")).toMatch(/1 of 1/);
+          expect(markSeen.mock.calls).toEqual([[{ id: "b2" }]]);
+          // There's no way back to it.
+          await tap("story-previous");
+          expect(shown()).toBe("b2");
+          stay();
+        },
+      );
+
+      test("offline the viewer closes if nothing else is on", async () => {
+        server = { [ben]: [ending("b1", hour)], [cat]: [ending("c1", hour)] };
+        await open(ben);
+        offline();
+        await during(() => sleep(2 * hour));
+        expect(isCovered()).toBe(true);
+        await during(() => setClock(-2 * hour));
+        expect(shown()).toBeUndefined();
+        expect(router.back).toHaveBeenCalledTimes(1);
+      });
+
+      test("one that wasn't over goes on from where it was", async () => {
+        server = { [ben]: [ending("b1", hour), ending("b2", 9 * hour)] };
+        await open(ben);
+        await pass(3000);
+        const arrive = delay();
+        await during(() => setClock(2 * hour));
+        await during(() => setClock(-2 * hour));
+        // The clock looks right, but that's not enough.
+        expect(shown()).toBe("b1");
+        expect(isCovered()).toBe(true);
+        await pass(2500);
+        expect(isCovered()).toBe(true);
+        await arrive();
+        expect(shown()).toBe("b1");
+        expect(isCovered()).toBe(false);
+        await pass(1990);
+        expect(shown()).toBe("b1");
+        await pass(10);
+        expect(shown()).toBe("b2");
+        stay();
+      });
+
+      test("one that's surely on isn't held up by another", async () => {
+        server = { [ben]: [ending("b1", hour, true), ending("b2", 9 * hour)] };
+        await open(ben);
+        expect(shown()).toBe("b2");
+        await pass(3000);
+        offline();
+        await sleepAndSetBack();
+        expect(isCovered()).toBe(false);
+        await pass(1990);
+        expect(shown()).toBe("b2");
+        await pass(10);
+        expect(router.back).toHaveBeenCalledTimes(1);
+      });
+
+      test("opened after that, the viewer leaves it out", async () => {
+        server = { [ben]: [ending("b1", hour), ending("b2", 9 * hour)] };
+        await render(<Row />);
+        offline();
+        await sleepAndSetBack();
+        await open(ben);
+        expect(shown()).toBe("b2");
+        expect(markSeen.mock.calls).toEqual([[{ id: "b2" }]]);
+      });
+
+      test.each([true, false])(
+        "a link to it waits for the server (that it answers: %s)",
+        async (isOnline) => {
+          server = { [ben]: [ending("b1", hour)] };
+          await render(<Row />);
+          const arrive = delay();
+          await during(() => setClock(2 * hour));
+          await during(() => setClock(-2 * hour));
+          routeId = ben;
+          await render(<StoryScreen />);
+          expect(shown()).toBeUndefined();
+          expect(find("story-loading")).not.toBe(null);
+          if (isOnline) {
+            await arrive();
+            expect(shown()).toBe("b1");
+          } else {
+            await pass(4000);
+            expect(find("story-unavailable")).not.toBe(null);
+          }
+          stay();
+        },
+      );
+
+      test.each([true, false])(
+        "what was written about it is kept (that it's still on: %s)",
+        async (isOn) => {
+          canReply = true;
+          server = { [ben]: [ending("b1", hour), ending("b2", 9 * hour)] };
+          await open(ben);
+          const field = () =>
+            find("story-reply") as HTMLInputElement | null;
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(
+              Object.getPrototypeOf(field()),
+              "value",
+            )!.set!.call(field(), "Nice");
+            field()!.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+          offline();
+          const change = isOn ? setClock : sleep;
+          await during(() => change(2 * hour));
+          await during(() => setClock(-2 * hour));
+          await pass(5000);
+          // Nobody can tell, so the member isn't asked, and it stays there.
+          expect(alert).not.toHaveBeenCalled();
+          expect(shown()).toBe("b1");
+          expect(isCovered()).toBe(true);
+          online();
+          await pass(30_000);
+          if (isOn) {
+            expect(shown()).toBe("b1");
+            expect(isCovered()).toBe(false);
+            expect(field()!.value).toBe("Nice");
+            expect(alert).not.toHaveBeenCalled();
+          } else {
+            expect(alert.mock.lastCall![0]).toBe(
+              "This story is no longer available",
+            );
+            expect(alert.mock.lastCall![1]).toContain("“Nice”");
+          }
+          expect(deliver).not.toHaveBeenCalled();
+        },
+      );
+    },
+  );
+
+  describe.each(["ios", "android"])(
+    "sleeping several times offline, with the clock set back in between, on %s",
+    (os) => {
+      beforeEach(() => void (platform.OS = os));
+      const ring = (id: string) => label(`profile-${id}`);
+      const during = async (change: () => void) => {
+        await turn("background");
+        change();
+        await turn("active");
+      };
+      /**
+       * Two hours, twice. The clock only ever shows 3 of these 4 hours, and in
+       * the end none, so it looks right again.
+       */
+      const sleepTwice = async () => {
+        await during(() => sleep(2 * hour));
+        await during(() => setClock(-hour));
+        await during(() => sleep(2 * hour));
+        await during(() => setClock(-3 * hour));
+      };
+      const field = () => find("story-reply") as HTMLInputElement | null;
+      const write = (text: string) =>
+        act(async () => {
+          Object.getOwnPropertyDescriptor(
+            Object.getPrototypeOf(field()),
+            "value",
+          )!.set!.call(field(), text);
+          field()!.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      const video = { path: "/v", duration: 10 };
+
+      test("rings go by all of it, and no more than that", async () => {
+        server = {
+          [ben]: [ending("b1", 3.5 * hour)],
+          [cat]: [ending("c1", 4.5 * hour)],
+          [ana]: [ending("a1", 3.5 * hour)],
+        };
+        await render(<Row />);
+        offline();
+        await sleepTwice();
+        expect(ring(ben)).toBe("View ben’s profile");
+        expect(find("own-story")).toBe(null);
+        expect(ring(cat)).toBe("cat’s story, new");
+        // What's left of it passes in front.
+        await pass(0.5 * hour - 1000);
+        expect(ring(cat)).toBe("cat’s story, new");
+        await pass(1001);
+        expect(ring(cat)).toBe("View cat’s profile");
+        online();
+        await pass(31_000);
+        expect(ring(ben)).toBe("View ben’s profile");
+        expect(ring(cat)).toBe("View cat’s profile");
+      });
+
+      test("the clock can also be set back while the app is in front", async () => {
+        server = {
+          [ben]: [ending("b1", 3.5 * hour)],
+          [cat]: [ending("c1", 4.5 * hour)],
+        };
+        await render(<Row />);
+        offline();
+        await during(() => sleep(2 * hour));
+        setClock(-hour);
+        await during(() => sleep(2 * hour));
+        setClock(-3 * hour);
+        await during(() => {});
+        expect(ring(ben)).toBe("View ben’s profile");
+        expect(ring(cat)).toBe("cat’s story, new");
+      });
+
+      test("waking up without being opened counts too", async () => {
+        server = {
+          [ben]: [ending("b1", 3.5 * hour)],
+          [cat]: [ending("c1", 4.5 * hour)],
+        };
+        await render(<Row />);
+        offline();
+        await turn("background");
+        // Something draws while the app is away, such as an answer of Convex.
+        for (const change of [2, -1, 2, -3]) {
+          if (change > 0) sleep(change * hour);
+          else setClock(change * hour);
+          await turn("inactive");
+        }
+        await turn("active");
+        expect(ring(ben)).toBe("View ben’s profile");
+        expect(ring(cat)).toBe("cat’s story, new");
+      });
+
+      test("the server's time doesn't have to be known for it", async () => {
+        server = { [ben]: [ending("b1", 3.5 * hour)] };
+        delay();
+        await render(<Row />);
+        await sleepTwice();
+        // It doesn't know that the row is right, but this one went for sure.
+        expect(ring(ben)).toBe("View ben’s profile");
+      });
+
+      test("a single short one leaves nothing in doubt", async () => {
+        server = { [ben]: [ending("b1", hour)] };
+        await render(<Row />);
+        offline();
+        await during(() => sleep(900));
+        vi.mocked(fetch).mockClear();
+        await pass(minute);
+        expect(fetch).not.toHaveBeenCalled();
+        expect(ring(ben)).toBe("ben’s story, new");
+      });
+
+      test("a clock that's set while the app is in front is no sleep", async () => {
+        server = { [ben]: [ending("b1", hour)] };
+        await render(<Row />);
+        offline();
+        await during(() => {});
+        setClock(2 * hour);
+        await during(() => {});
+        expect(ring(ben)).toBe("ben’s story, new");
+        await pass(hour);
+        expect(ring(ben)).toBe("View ben’s profile");
+      });
+
+      describe("the clock is set in front, while it's still in doubt", () => {
+        const latest = () => readServerTime().latest;
+        const full = (first: number) =>
+          Array.from({ length: 30 }, (_, i) =>
+            ending(`a${i}`, i ? 9 * hour : first),
+          );
+
+        test("forward: a valid story stays, and there's no more room", async () => {
+          server = { [ben]: [ending("b1", hour)], [ana]: full(hour) };
+          await render(<Row />);
+          offline();
+          // Nobody slept. The clock was wrong, and is set again and again.
+          await during(() => setClock(-3 * hour));
+          expect(readServerTime().isSure).toBe(false);
+          const before = latest();
+          setClock(5 * hour);
+          expect(latest()).toBe(before);
+          expect(readServerTime().best).toBeLessThanOrEqual(before);
+          await pass(1000);
+          expect(latest()).toBe(before + 1000);
+          setClock(-2 * hour);
+          // It looks right again.
+          await during(() => {});
+          expect(readServerTime().isSure).toBe(true);
+          expect(ring(ben)).toBe("ben’s story, new");
+          expect(label("own-story")).toBe("Your story, 30 photos or videos");
+          await tap("add-story");
+          expect(alert.mock.lastCall![0]).toBe(
+            "You can have 30 stories at a time",
+          );
+          // Their time still runs out as it should.
+          await pass(hour);
+          expect(ring(ben)).toBe("View ben’s profile");
+          expect(label("own-story")).toBe("Your story, 29 photos or videos");
+        });
+
+        test("after a sleep: only the sleep counts", async () => {
+          server = {
+            [ben]: [ending("b1", 1.5 * hour)],
+            [cat]: [ending("c1", 3 * hour)],
+            [ana]: full(1.5 * hour),
+          };
+          await render(<Row />);
+          offline();
+          await during(() => sleep(2 * hour));
+          const before = latest();
+          setClock(4 * hour);
+          expect(latest()).toBe(before);
+          await during(() => {});
+          expect(latest()).toBe(before);
+          setClock(-6 * hour);
+          await during(() => {});
+          expect(latest()).toBe(before);
+          expect(ring(ben)).toBe("View ben’s profile");
+          expect(ring(cat)).toBe("cat’s story, new");
+          await tap("add-story");
+          expect(find("story-gallery")!.textContent).toContain("up to 1)");
+        });
+
+        test("the open story goes on from where it was", async () => {
+          server = { [ben]: [ending("b1", hour), ending("b2", 9 * hour)] };
+          await open(ben);
+          await pass(3000);
+          offline();
+          await during(() => setClock(-3 * hour));
+          expect(isCovered()).toBe(true);
+          setClock(5 * hour);
+          await during(() => {});
+          expect(isCovered()).toBe(true);
+          setClock(-2 * hour);
+          await during(() => {});
+          expect(shown()).toBe("b1");
+          expect(isCovered()).toBe(false);
+          await pass(1990);
+          expect(shown()).toBe("b1");
+          await pass(10);
+          expect(shown()).toBe("b2");
+        });
+
+        test("also before the server's time was ever known", async () => {
+          server = { [ben]: [ending("b1", hour)] };
+          delay();
+          await render(<Row />);
+          const before = latest();
+          setClock(2 * hour);
+          expect(latest()).toBe(before);
+          expect(readServerTime().best).toBe(before);
+          await during(() => sleep(2 * hour));
+          expect(latest()).toBe(before + 2 * hour);
+        });
+      });
+
+      describe("a sleep that's too short for the clocks to disagree", () => {
+        const latest = () => readServerTime().latest;
+
+        test.each([21, 500, 999, 1000, 1001])(
+          "what ended in it is gone for good (%s ms)",
+          async (ms) => {
+            server = {
+              [ben]: [ending("b1", ms - 1)],
+              [cat]: [ending("c1", ms + 5000)],
+              [ana]: [ending("a1", ms - 1), ending("a2", ms + 5000)],
+            };
+            await render(<Row />);
+            offline();
+            const before = latest();
+            const isRight = () => {
+              expect(latest()).toBeGreaterThanOrEqual(before + ms);
+              expect(ring(ben)).toBe("View ben’s profile");
+              expect(find("own-story")?.getAttribute("aria-label")).not.toBe(
+                "Your story, 2 photos or videos",
+              );
+              // Offline, Home hides all of them while the clocks disagree.
+              if (!readServerTime().isSure) return;
+              expect(ring(cat)).toBe("cat’s story, new");
+              expect(label("own-story")).toBe("Your story, 1 photo or video");
+            };
+            await during(() => sleep(ms));
+            isRight();
+            await during(() => setClock(-ms));
+            expect(readServerTime().isSure).toBe(true);
+            isRight();
+            await during(() => {});
+            isRight();
+          },
+        );
+
+        test.each([900, 1000])(
+          "it stays counted once the clock looks right again (%s ms)",
+          async (ms) => {
+            server = { [ben]: [ending("b1", ms - 100)], [cat]: [ending("c1", hour)] };
+            await render(<Row />);
+            offline();
+            await during(() => sleep(ms));
+            // In doubt for another reason, and then not any more.
+            await during(() => setClock(-3 * hour));
+            const before = latest();
+            expect(readServerTime().isSure).toBe(false);
+            setClock(3 * hour);
+            expect(readServerTime().isSure).toBe(true);
+            expect(latest()).toBe(before);
+            await during(() => {});
+            expect(latest()).toBe(before);
+            expect(ring(ben)).toBe("View ben’s profile");
+            expect(ring(cat)).toBe("cat’s story, new");
+          },
+        );
+
+        test("the viewer doesn't go back to it either", async () => {
+          server = { [ben]: [ending("b1", 6000), ending("b2", 9 * hour)] };
+          slow.add("b1");
+          await open(ben);
+          await pass(5500);
+          expect(shown()).toBe("b1");
+          offline();
+          await during(() => sleep(900));
+          await pass(1);
+          expect(isCovered()).toBe(true);
+          await pass(99);
+          expect(isCovered()).toBe(true);
+          // No later than it's over for sure.
+          await pass(400);
+          expect(shown()).toBe("b2");
+          expect(isCovered()).toBe(false);
+          expect(markSeen.mock.calls).toEqual([[{ id: "b2" }]]);
+        });
+
+        test.each([0, 250, 500, 900])(
+          "an answer that allows for it doesn't take it back (%s)",
+          async (ms) => {
+            // An answer leaves out the milliseconds.
+            vi.setSystemTime(Math.floor(Date.now() / 1000) * 1000 + ms);
+            server = { [ben]: [ending("b1", 800)] };
+            await render(<Row />);
+            offline();
+            await during(() => sleep(900));
+            online();
+            const before = latest();
+            await during(() => setClock(-900));
+            expect(latest()).toBeGreaterThanOrEqual(before);
+            expect(ring(ben)).toBe("View ben’s profile");
+            expect(latest()).toBe(readServerTime().earliest);
+          },
+        );
+
+        test("nor if an earlier answer had shown that it was ahead", async () => {
+          vi.setSystemTime(Math.floor(Date.now() / 1000) * 1000);
+          // The first is slow, so it's taken for the latest it can be.
+          vi.mocked(fetch).mockImplementationOnce(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            return (await respond()) as never;
+          });
+          await render(<Row />);
+          await pass(600);
+          expect(readServerTime().held).toBe(600);
+          offline();
+          await during(() => sleep(900));
+          online();
+          const before = latest();
+          await during(() => setClock(-900));
+          expect(latest()).toBeGreaterThanOrEqual(before);
+        });
+
+        test("signing in again doesn't start from an old clock", async () => {
+          await render(<Row />);
+          await act(async () => root.unmount());
+          readServerTime();
+          setClock(-3 * hour);
+          root = createRoot(document.body.firstElementChild!);
+          server = { [ben]: [ending("b1", hour)] };
+          delay();
+          await render(<Row />);
+          expect(latest()).toBe(Date.now());
+        });
+
+        test("one that says it's earlier does", async () => {
+          server = { [ben]: [ending("b1", 4000)] };
+          await render(<Row />);
+          offline();
+          // Nobody slept, the clock was just set a few times.
+          for (let i = 0; i < 5; i++) {
+            await during(() => setClock(900));
+            await during(() => setClock(-900));
+          }
+          const before = latest();
+          expect(ring(ben)).toBe("View ben’s profile");
+          online();
+          await during(() => {});
+          expect(latest()).toBeLessThan(before);
+          expect(ring(ben)).toBe("ben’s story, new");
+        });
+      });
+
+      test("short ones add up, while tiny differences don't", async () => {
+        server = {
+          [ben]: [ending("b1", 8000)],
+          [cat]: [ending("c1", 9 * hour)],
+        };
+        await render(<Row />);
+        offline();
+        // Each is too short for the clocks to disagree.
+        for (let i = 0; i < 10; i++) {
+          await during(() => sleep(900));
+          expect(ring(cat)).toBe("cat’s story, new");
+          if (i === 4) expect(ring(ben)).toBe("ben’s story, new");
+          setClock(-900);
+        }
+        expect(ring(ben)).toBe("View ben’s profile");
+        // The clocks are read to the millisecond, and not at once.
+        server[cat] = [ending("c2", 9 * hour + 2000)];
+        online();
+        await during(() => {});
+        await render();
+        offline();
+        for (let i = 0; i < 400; i++) {
+          await during(() => setClock(i % 2 ? 10 : -10));
+        }
+        vi.mocked(fetch).mockClear();
+        await pass(5000);
+        // Nothing is in doubt, so it isn't asked again and again.
+        expect(fetch).not.toHaveBeenCalled();
+      });
+
+      test.each([false, true])(
+        "the viewer goes on to what's still on (video: %s)",
+        async (isVideo) => {
+          server = {
+            [ben]: [
+              { ...ending("b1", 3.5 * hour), ...(isVideo && { video }) },
+              { ...ending("b2", 4.5 * hour), ...(isVideo && { video }) },
+            ],
+          };
+          slow.add("b1");
+          await open(ben);
+          expect(shown()).toBe("b1");
+          if (isVideo) await act(async () => players[0].load(10));
+          expect(playing()).toHaveLength(isVideo ? 1 : 0);
+          markSeen.mockClear();
+          offline();
+          await sleepTwice();
+          expect(shown()).toBe("b2");
+          expect(isCovered()).toBe(false);
+          expect(label("story-photo")).toMatch(/1 of 1/);
+          if (isVideo) {
+            // Only the one of the story that's open.
+            expect(players).toHaveLength(1);
+            await act(async () => players[0].load(10));
+            expect(playing()).toHaveLength(1);
+          }
+          expect(markSeen.mock.calls).toEqual([[{ id: "b2" }]]);
+          stay();
+        },
+      );
+
+      test("one that's still on goes on from where it was", async () => {
+        server = { [ben]: [ending("b1", 4.5 * hour), ending("b2", day)] };
+        await open(ben);
+        await pass(3000);
+        offline();
+        await sleepTwice();
+        expect(shown()).toBe("b1");
+        expect(isCovered()).toBe(false);
+        await pass(1990);
+        expect(shown()).toBe("b1");
+        await pass(10);
+        expect(shown()).toBe("b2");
+      });
+
+      test.each([true, false])(
+        "a reply that's being written is kept (that its story is still on: %s)",
+        async (isOn) => {
+          canReply = true;
+          server = { [ben]: [ending("b1", 3.5 * hour), ending("b2", day)] };
+          await open(ben);
+          await write("Nice");
+          offline();
+          if (isOn)
+            // Only the clock was wrong, each time.
+            for (const by of [2, -1, 2, -3])
+              await during(() => setClock(by * hour));
+          else await sleepTwice();
+          await pass(5000);
+          expect(alert).not.toHaveBeenCalled();
+          expect(shown()).toBe("b1");
+          expect(isCovered()).toBe(true);
+          online();
+          await pass(30_000);
+          if (isOn) {
+            expect(isCovered()).toBe(false);
+            expect(field()!.value).toBe("Nice");
+            expect(alert).not.toHaveBeenCalled();
+          } else {
+            expect(alert).toHaveBeenCalledTimes(1);
+            expect(alert.mock.lastCall![1]).toContain("“Nice”");
+          }
+          expect(deliver).not.toHaveBeenCalled();
+        },
+      );
+
+      test("closing the viewer puts it in Messages", async () => {
+        canReply = true;
+        server = { [ben]: [ending("b1", 3.5 * hour)] };
+        await open(ben);
+        await write("Nice");
+        offline();
+        await sleepTwice();
+        await render(<UnsentShares scale={1} />);
+        const card = document.querySelector('[data-testid^="unsent-phone"]')!;
+        expect(card.textContent).toContain("Story unavailable");
+        expect(card.textContent).toContain("Nice");
+        expect(find("ahead")).toBe(null);
+        expect(deliver).not.toHaveBeenCalled();
+      });
+
+      test("there's room again for as many as are over", async () => {
+        server = {
+          [ana]: Array.from({ length: 30 }, (_, i) =>
+            ending(`a${i}`, (i < 2 ? 3.5 : 4.5) * hour),
+          ),
+        };
+        await render(<Row />);
+        offline();
+        await sleepTwice();
+        expect(label("own-story")).toBe("Your story, 28 photos or videos");
+        await tap("add-story");
+        expect(find("story-gallery")!.textContent).toContain("up to 2)");
+      });
+
+      test("the server has the last word, and it starts anew from there", async () => {
+        server = {
+          [ben]: [ending("b1", 3.5 * hour)],
+          [ana]: [ending("a1", 3.5 * hour)],
+        };
+        await render(<Row />);
+        offline();
+        // Only the clock was wrong, each time.
+        for (const by of [2, -1, 2, -3]) await during(() => setClock(by * hour));
+        expect(ring(ben)).toBe("View ben’s profile");
+        online();
+        await pass(31_000);
+        expect(ring(ben)).toBe("ben’s story, new");
+        expect(label("own-story")).toBe("Your story, 1 photo or video");
+        offline();
+        // Nothing from before is added to this.
+        await during(() => sleep(3 * hour));
+        await during(() => setClock(-3 * hour));
+        expect(ring(ben)).toBe("ben’s story, new");
+        await during(() => sleep(hour));
+        await during(() => setClock(-hour));
+        expect(ring(ben)).toBe("View ben’s profile");
+      });
+    },
+  );
 
   describe("an answer that was slow on one of its ways", () => {
     /** Written at once, but it takes this long to get here. Or the reverse. */

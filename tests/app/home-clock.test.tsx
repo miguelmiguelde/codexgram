@@ -367,6 +367,9 @@ describe.each(["ios", "android"])("back from sleep on %s", (os) => {
 });
 
 test("a clock set back while the server is asked holds up neither timer, nor spoils the answer", async () => {
+  const endsAt = Date.now() + 5 * hour;
+  const { people } = strip as { people: object[] };
+  people.push({ profile: cat, unseen: true, endsAt, unseenEndsAt: endsAt });
   await open();
   await turn("background");
   vi.setSystemTime(Date.now() + hour);
@@ -382,9 +385,11 @@ test("a clock set back while the server is asked holds up neither timer, nor spo
   await beat();
   expect(fetch).toHaveBeenCalledTimes(1);
   await pass(2999);
-  expect(ring()).toBe("ben’s story, new");
-  await pass(1);
+  // Ben's was over by the clock, and setting that back is no answer.
   expect(ring()).toBe("View ben’s profile");
+  expect(ring("cat")).toBe("cat’s story, new");
+  await pass(1);
+  expect(ring("cat")).toBe("View cat’s profile");
   // Given up after 10 seconds in all, and asked again 2 seconds later.
   await pass(7999);
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -396,6 +401,8 @@ test("a clock set back while the server is asked holds up neither timer, nor spo
   await act(async () =>
     arrive({ headers: new Headers({ Date: later }) } as Response),
   );
+  // The server says that neither was over.
+  expect(ring("cat")).toBe("cat’s story, new");
   expect(ring()).toBe("ben’s story, new");
 });
 
