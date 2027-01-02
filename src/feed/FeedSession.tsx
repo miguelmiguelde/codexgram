@@ -2,7 +2,13 @@ import type { Changes } from "@/account/EditProfile";
 import { useLoadOnDemand } from "@/use-load-until";
 import { useUser } from "@clerk/expo";
 import { preparePhoto } from "@/photos/prepare";
-import { pickMedia, pickPhoto, recordVideo, type Photo } from "@/photos/picker";
+import {
+  pickMedia,
+  pickPhoto,
+  recordVideo,
+  takePhoto,
+  type Photo,
+} from "@/photos/picker";
 import { ActionMenu, type Menu } from "@/chat/ActionMenu";
 import { dropCopy } from "@/video/local";
 import { useRecoveredPhoto } from "@/photos/use-recovered-photo";
@@ -112,20 +118,34 @@ function useFeedState() {
     afterShare.current = done;
     const purpose = { kind: "post", userId } as const;
     // A backend from before videos only takes photos.
-    if (!me?.hasVideos) return choose(() => pickPhoto(purpose));
+    const hasVideos = !!me?.hasVideos;
+    // The same choices as for a story.
     setMenu({
       title: "New post",
       actions: [
         {
-          testID: "post-gallery",
-          label: "Choose a photo or video",
-          onPress: () =>
-            choose(async () => (await pickMedia(purpose, 1)).at(0)),
+          testID: "post-camera",
+          label: "Take a photo",
+          onPress: () => choose(() => takePhoto(purpose)),
         },
+        ...(hasVideos
+          ? [
+              {
+                testID: "post-record",
+                label: "Record a video",
+                onPress: () => choose(() => recordVideo(purpose)),
+              },
+            ]
+          : []),
         {
-          testID: "post-record",
-          label: "Record a video",
-          onPress: () => choose(() => recordVideo(purpose)),
+          testID: "post-gallery",
+          label: "Choose from gallery",
+          onPress: () =>
+            choose(
+              hasVideos
+                ? async () => (await pickMedia(purpose, 1)).at(0)
+                : () => pickPhoto(purpose),
+            ),
         },
       ],
     });

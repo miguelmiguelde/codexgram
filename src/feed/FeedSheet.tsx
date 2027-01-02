@@ -81,6 +81,9 @@ export function FeedSheet({ sheet, onClose, onSubmit }: Props) {
                   />
                 ) : (
                   <Image
+                    testID="post-photo"
+                    accessible
+                    accessibilityLabel="The photo you chose"
                     source={sheet.photo.uri}
                     contentFit="contain"
                     style={{ height: 200 }}
