@@ -1,9 +1,11 @@
 import { Avatar } from "@/feed/ProfileRow";
 import type { Person } from "@/feed/profiles";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import type { RepliedStory } from "@/stories/replied-story";
 import { ChatPhoto, type BubblePhoto } from "./ChatPhoto";
 import { photoGap, photoRows } from "./photo-rows";
 import { describeReactions, type Reactions } from "./reactions";
+import { RepliedStoryCard } from "./RepliedStory";
 import { SharedPostCard } from "./SharedPost";
 import type { SharedPost } from "./shared-post";
 import { clock } from "./time";
@@ -16,6 +18,8 @@ export type BubbleMessage = {
   photos: readonly BubblePhoto[];
   /** On its own, without a text. Null when it isn't available any more. */
   post?: SharedPost | null;
+  /** What the text replies to. Null when it isn't available any more. */
+  story?: RepliedStory | null;
   createdAt: number;
   sending?: boolean;
   /** Offers to retry or delete a message that wasn't sent. */
@@ -46,7 +50,8 @@ type Props = {
 
 export function Bubble({ message, sender, otherName, scale: s, day }: Props) {
   const { outgoing, text, photos, createdAt, sending, onFailed } = message;
-  const { onCancelUpload, onLongPress, post, saving, reactions } = message;
+  const { onCancelUpload, onLongPress, post, story, saving } = message;
+  const { reactions } = message;
   const { deleteHint, menuHint } = hintsFor(
     message.canReact,
     !!reactions?.mine,
@@ -73,6 +78,11 @@ export function Bubble({ message, sender, otherName, scale: s, day }: Props) {
         : clock(createdAt);
   const describe = (what?: string) =>
     `${outgoing ? "You" : sender.username}: ${[what, text].filter(Boolean).join(", ")}, ${status}`;
+  // Only ever a story of whoever got the message.
+  const repliedTo =
+    story !== undefined
+      ? `Reply to ${outgoing ? `${otherName}’s` : "your"} story${story ? (story.isVideo ? ", video" : ", photo") : ", Story unavailable"}`
+      : undefined;
   // One view, because an inverted list reverses the children of a row.
   return (
     <View>
@@ -91,7 +101,7 @@ export function Bubble({ message, sender, otherName, scale: s, day }: Props) {
         accessible={isWhole}
         accessibilityRole={onFailed ? "button" : "text"}
         accessibilityLabel={[
-          describe(post === null ? "Post unavailable" : undefined),
+          describe(post === null ? "Post unavailable" : repliedTo),
           reacted,
         ]
           .filter(Boolean)
@@ -161,6 +171,14 @@ export function Bubble({ message, sender, otherName, scale: s, day }: Props) {
                 accessibilityHint={onLongPress && deleteHint}
                 onPress={onFailed ?? message.onOpenPost}
                 onLongPress={onLongPress && (() => onLongPress())}
+              />
+            )}
+            {story !== undefined && (
+              <RepliedStoryCard
+                story={story}
+                title={outgoing ? `${otherName}’s story` : "Your story"}
+                outgoing={outgoing}
+                scale={s}
               />
             )}
             {!!text && (

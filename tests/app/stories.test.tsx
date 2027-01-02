@@ -5,14 +5,19 @@ import { createRoot } from "react-dom/client";
 import { getFunctionName } from "convex/server";
 import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { forgetAlerts } from "@/alert";
 import StoryScreen from "@/app/story/[id]";
+import { OutboxProvider } from "@/chat/Outbox";
 import { LikesProvider } from "@/feed/Likes";
 import { ProfileRow } from "@/feed/ProfileRow";
 import { NoticeProvider } from "@/Notice";
 import type { Photo } from "@/photos/picker";
+import { UnsentShares } from "@/share/UnsentShares";
+import { ReplyWatch } from "@/stories/ReplyWatch";
 import { StoriesProvider, useStories } from "@/stories/Stories";
 import { setSoundOff } from "@/video/sound";
 import { players, playing } from "./expo-video";
+import { emitKeyboard } from "./react-native";
 import { StoryUploadRow } from "@/stories/StoryUploadRow";
 
 const ana = "a".repeat(20);
@@ -45,6 +50,10 @@ let server: Record<string, Story[]>;
 /** What the server's check of an upload does. */
 let checking: () => Promise<unknown>;
 let isSupported: boolean;
+/** Whether who's in it and the member follow each other. Unset for an older backend. */
+let canReply: boolean | undefined;
+/** Accounts that were deleted. */
+let closed: Set<string>;
 let hasVideos: boolean;
 let isOld: boolean;
 /** How far the server's clock is ahead of the phone's. */
@@ -60,6 +69,7 @@ let slow: Set<string>;
 const markSeen = vi.fn();
 const remove = vi.fn();
 const setLike = vi.fn();
+const deliver = vi.fn();
 const publish = vi.fn();
 const upload = vi.fn();
 const alert = vi.fn();
@@ -117,6 +127,7 @@ const answers: Record<string, (args: never) => unknown> = {
     server[authorId]?.length
       ? {
           author: profile(authorId),
+          ...(authorId !== ana && { canReply }),
           stories: server[authorId].map(({ expiresAt, ...story }) => ({
             ...story,
             ...(!isOld && { expiresAt }),
@@ -124,6 +135,10 @@ const answers: Record<string, (args: never) => unknown> = {
           })),
         }
       : null,
+  "messages:thread": ({ profileId }: { profileId: string }) =>
+    closed.has(profileId)
+      ? null
+      : { person: profile(profileId), canSend: !!canReply },
 };
 vi.mock("convex/react", async (original) => ({
   ...(await original<object>()),
@@ -137,6 +152,7 @@ vi.mock("convex/react", async (original) => ({
       "stories:view": markSeen,
       "stories:remove": remove,
       "stories:setLike": setLike,
+      "messages:send": deliver,
       "stories:publish": publish,
       "media:abandon": abandon,
     })[getFunctionName(mutation)],
@@ -251,10 +267,18 @@ vi.mock("expo-image", async () => {
   }
   return { Image };
 });
+/** Aborted when the member signs out. */
+let signedIn = new AbortController();
+/** Who the server says has an ID right now. */
+const findRecipient = vi.fn();
+vi.mock("@/chat/recipient", () => ({ useFindRecipient: () => findRecipient }));
 vi.mock("@/session/ConvexSession", () => {
   // The same each time, as in the app.
   const session = {
     photoToken: { peek: () => "token", get: async () => "token" },
+    get signal() {
+      return signedIn.signal;
+    },
   };
   return { useSessionState: () => session };
 });
@@ -337,7 +361,12 @@ const render = (node: ReactNode = screen) =>
       <NoticeProvider>
         {/* A new one each time, so what the server says now is asked for. */}
         <LikesProvider>
-          <StoriesProvider>{node}</StoriesProvider>
+          <StoriesProvider>
+            <OutboxProvider>
+              <ReplyWatch />
+              {node}
+            </OutboxProvider>
+          </StoriesProvider>
         </LikesProvider>
       </NoticeProvider>,
     );
@@ -381,6 +410,16 @@ beforeEach(() => {
   root = createRoot(document.body.firstElementChild!);
   server = {};
   isSupported = true;
+  canReply = undefined;
+  closed = new Set();
+  signedIn = new AbortController();
+  names[ben] = "ben";
+  names[cat] = "cat";
+  findRecipient.mockReset().mockImplementation(async (id: string) =>
+    closed.has(id)
+      ? { status: "gone" }
+      : { status: "known", person: profile(id), canSend: !!canReply },
+  );
   checking = async () => null;
   hasVideos = true;
   isOld = false;
@@ -407,6 +446,7 @@ beforeEach(() => {
   markSeen.mockReset().mockResolvedValue(null);
   remove.mockReset().mockResolvedValue(null);
   setLike.mockReset().mockResolvedValue(null);
+  deliver.mockReset().mockResolvedValue("message");
   publish.mockReset().mockResolvedValue(null);
   upload.mockReset().mockResolvedValue("media1");
   pickPhotos.mockReset();
@@ -418,6 +458,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  forgetAlerts();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -1700,6 +1741,1062 @@ describe("the viewer", () => {
     // Only an owner gets these.
     expect(find("story-viewers")).toBe(null);
     expect(find("story-delete")).toBe(null);
+  });
+
+  describe("replying to one", () => {
+    const field = () => find("story-reply") as HTMLInputElement | null;
+    const start = () => act(async () => field()!.focus());
+    const type = (text: string) =>
+      act(async () => {
+        const input = field()!;
+        // React only notices a change made through the original setter.
+        Object.getOwnPropertyDescriptor(
+          Object.getPrototypeOf(input),
+          "value",
+        )!.set!.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const write = async (text: string) => {
+      await start();
+      await type(text);
+    };
+    const isPlaying = async () => {
+      const before = shown();
+      await pass(5000);
+      return shown() !== before;
+    };
+    const notice = () => find("notice")?.textContent;
+    const gone = "This story is no longer available";
+    beforeEach(() => {
+      canReply = true;
+      server = { [ben]: [{ ...story("b1"), liked: false }, story("b2")] };
+    });
+
+    test.each([true, false, undefined])(
+      "is offered only if the server says so (%s)",
+      async (can) => {
+        canReply = can;
+        server[ana] = [story("a1", true, 0)];
+        await open(ben);
+        expect(!!field()).toBe(!!can);
+        // As before, with or without it.
+        expect(find("story-like")).not.toBe(null);
+        await open(ana);
+        expect(field()).toBe(null);
+      },
+    );
+
+    test("the story waits while it's written, and goes on from there after", async () => {
+      await open(ben);
+      await pass(3000);
+      await write("Where is this?");
+      expect(label("story-reply")).toBe("Reply to ben’s story");
+      await pass(60_000);
+      expect(shown()).toBe("b1");
+      await tap("story-reply-send");
+      expect(deliver.mock.calls).toEqual([
+        [
+          {
+            clientId: "phone2",
+            to: ben,
+            text: "Where is this?",
+            mediaIds: [],
+            storyId: "b1",
+          },
+        ],
+      ]);
+      expect(field()!.value).toBe("");
+      expect(document.activeElement).not.toBe(field());
+      expect(find("story-stop-writing")).toBe(null);
+      expect(notice()).toBe("Reply sent");
+      await pass(1900);
+      expect(shown()).toBe("b1");
+      await pass(200);
+      expect(shown()).toBe("b2");
+    });
+
+    test("a tap next to it only closes the keyboard, and keeps the text", async () => {
+      await open(ben);
+      await write("Nice");
+      await tap("story-stop-writing");
+      expect(shown()).toBe("b1");
+      expect(field()!.value).toBe("Nice");
+      expect(await isPlaying()).toBe(true);
+      // It's about the other one.
+      expect(field()!.value).toBe("");
+      await tap("story-previous");
+      expect(field()!.value).toBe("Nice");
+      expect(deliver).not.toHaveBeenCalled();
+    });
+
+    test("Android's back button closes the keyboard, and the story goes on", async () => {
+      await open(ben);
+      await write("Nice");
+      await act(async () => emitKeyboard("keyboardDidHide"));
+      expect(document.activeElement).not.toBe(field());
+      expect(await isPlaying()).toBe(true);
+    });
+
+    test("a keyboard that floats on iOS doesn't end the writing", async () => {
+      platform.OS = "ios";
+      await open(ben);
+      await write("Nice");
+      await act(async () => emitKeyboard("keyboardDidHide"));
+      expect(document.activeElement).toBe(field());
+      expect(await isPlaying()).toBe(false);
+    });
+
+    test("one that was paused stays paused after it", async () => {
+      await open(ben);
+      await tap("story-pause");
+      await write("Nice");
+      await tap("story-reply-send");
+      expect(label("story-pause")).toBe("Play story");
+      expect(await isPlaying()).toBe(false);
+    });
+
+    test("it stays put while the app is away", async () => {
+      await open(ben);
+      await write("Nice");
+      await turn("background");
+      await turn("active");
+      await pass(20_000);
+      expect([shown(), field()!.value]).toEqual(["b1", "Nice"]);
+    });
+
+    test("quick taps send it once, and the same words can be sent again", async () => {
+      await open(ben);
+      await write("Nice");
+      await act(async () => {
+        const send = find("story-reply-send")!;
+        send.click();
+        send.click();
+      });
+      expect(deliver).toHaveBeenCalledTimes(1);
+      await write("Nice");
+      await tap("story-reply-send");
+      expect(deliver).toHaveBeenCalledTimes(2);
+    });
+
+    test("an empty one isn't sent", async () => {
+      await open(ben);
+      await write("   ");
+      await tap("story-reply-send");
+      expect(deliver).not.toHaveBeenCalled();
+    });
+
+    test("one that fails says so, and is kept in Messages to try again", async () => {
+      deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+      await open(ben);
+      await write("Nice");
+      await tap("story-reply-send");
+      expect(notice()).toBe("Reply not sent to ben. See Messages.");
+      // It doesn't hold up the story.
+      expect(await isPlaying()).toBe(true);
+      await render(<UnsentShares scale={1} />);
+      const card = find("unsent-phone2")!;
+      expect(card.textContent).toContain("Reply not sent to ben");
+      expect(card.textContent).toContain("Nice");
+      expect(card.textContent).toContain("Too fast.");
+      expect(find("ahead")!.dataset.source).toBe("/story-photos/b1/full");
+      await tap("unsent-retry-phone2");
+      expect(deliver.mock.calls.map(([{ clientId }]) => clientId)).toEqual([
+        "phone2",
+        "phone2",
+      ]);
+      expect(find("unsent-phone2")).toBe(null);
+      expect(notice()).toBe("Reply sent");
+    });
+
+    test.each(["deleted", "over"])(
+      "a failed one shows nothing of a story that's %s, and can go as a message",
+      async (how) => {
+        deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+        server[ben][0].expiresAt = Date.now() + 4000;
+        await open(ben);
+        await write("Nice");
+        await tap("story-reply-send");
+        await render(<UnsentShares scale={1} />);
+        expect(find("ahead")).not.toBe(null);
+        if (how === "deleted") {
+          server[ben] = server[ben].slice(1);
+          await render();
+        } else await pass(4000);
+        const card = find("unsent-phone2")!;
+        expect(find("ahead")).toBe(null);
+        expect(card.textContent).toContain("Story unavailable, not sent to ben");
+        expect(card.textContent).toContain("Nice");
+        expect(find("unsent-retry-phone2")).toBe(null);
+        await tap("unsent-alone-phone2");
+        expect(deliver).toHaveBeenCalledTimes(1);
+        await answer("Send to ben as a message?", "Send");
+        expect(deliver.mock.lastCall).toEqual([
+          { clientId: "phone3", to: ben, text: "Nice", mediaIds: [] },
+        ]);
+        expect(find("unsent-phone2")).toBe(null);
+      },
+    );
+
+    test("one that isn't sent can be discarded, also without following", async () => {
+      deliver.mockRejectedValueOnce(new ConvexError("Nope."));
+      await open(ben);
+      await write("Nice");
+      await tap("story-reply-send");
+      canReply = false;
+      await render(<UnsentShares scale={1} />);
+      expect(find("unsent-retry-phone2")).toBe(null);
+      await tap("unsent-discard-phone2");
+      expect(find("unsent-phone2")).toBe(null);
+    });
+
+    test.each(["deleted", "over"])(
+      "a story that's %s while it's written doesn't take the text along",
+      async (how) => {
+        server[ben][0].expiresAt = Date.now() + 4000;
+        await open(ben);
+        await write("Nice");
+        if (how === "deleted") {
+          server[ben] = server[ben].slice(1);
+          await render();
+        } else await pass(4000);
+        expect(shown()).not.toBe("b1");
+        await answer(gone, "Send as message");
+        expect(deliver.mock.calls).toEqual([
+          [{ clientId: "phone3", to: ben, text: "Nice", mediaIds: [] }],
+        ]);
+        await render();
+        expect(alert).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    test("so does the last one, and an empty text is no loss", async () => {
+      server[ben] = server[ben].slice(0, 1);
+      await open(ben);
+      await write(" ");
+      server[ben] = [];
+      await render();
+      expect(alert).not.toHaveBeenCalled();
+
+      server[ben] = [story("b1")];
+      await open(cat);
+      await open(ben);
+      await write("Nice");
+      server[ben] = [];
+      await render();
+      await answer(gone, "Discard");
+      expect(deliver).not.toHaveBeenCalled();
+    });
+
+    /** What each dialog so far said. */
+    const asked = () => alert.mock.calls.map(([, message]) => message);
+    const sent = () => deliver.mock.calls.map(([{ to, text }]) => [to, text]);
+    /** Writes, and closes the keyboard. */
+    const leave = async (text: string) => {
+      await write(text);
+      await tap("story-stop-writing");
+    };
+
+    test.each(["deleted", "over"])(
+      "every text is kept when several stories are %s, and asked about by itself",
+      async (how) => {
+        server = {
+          [ben]: [story("b1"), story("b2"), story("b3")],
+          [cat]: [story("c1"), story("c2")],
+        };
+        const going = [...server[ben].slice(0, 2), server[cat][0]];
+        for (const one of going) one.expiresAt = Date.now() + 4000;
+        await open(ben);
+        await leave("first");
+        await tap("story-next");
+        await leave("second");
+        await tap("story-next");
+        await tap("story-next");
+        expect(shown()).toBe("c1");
+        await leave("third");
+        await tap("story-next");
+        expect(shown()).toBe("c2");
+        if (how === "deleted") {
+          server = { [ben]: server[ben].slice(2), [cat]: server[cat].slice(1) };
+          await render();
+        } else await pass(4000);
+
+        // One at a time, each with its own text and person. Those of the person
+        // who's open come first.
+        expect(alert).toHaveBeenCalledTimes(1);
+        expect(asked()[0]).toContain("Your reply to cat");
+        expect(asked()[0]).toContain("“third”");
+        await answer(gone, "Send as message");
+        expect(sent()).toEqual([[cat, "third"]]);
+        expect(asked()[1]).toContain("Your reply to ben");
+        expect(asked()[1]).toContain("“first”");
+        await answer(gone, "Discard");
+        expect(asked()[2]).toContain("“second”");
+        expect(shown()).toBe("c2");
+        await answer(gone, "Send as message");
+        expect(sent()).toEqual([
+          [cat, "third"],
+          [ben, "second"],
+        ]);
+        await render();
+        expect(alert).toHaveBeenCalledTimes(3);
+        await render(<UnsentShares scale={1} />);
+        expect(document.querySelector('[data-testid^="unsent-"]')).toBe(null);
+      },
+    );
+
+    test("many at once don't crash it, and wait in Messages if it's closed", async () => {
+      const all = Array.from({ length: 30 }, (_, i) => story(`b${i + 1}`));
+      server = { [ben]: [...all, story("b31")] };
+      await open(ben);
+      for (const { id } of all) {
+        expect(shown()).toBe(id);
+        await leave(`about ${id}.`);
+        await tap("story-next");
+      }
+      server[ben] = server[ben].slice(30);
+      await render();
+      expect(alert).toHaveBeenCalledTimes(1);
+      await render(<UnsentShares scale={1} />);
+      const text = document.body.textContent!;
+      for (const { id } of all) expect(text).toContain(`about ${id}.`);
+      // The dialog is still there, and still about the same one.
+      await answer(gone, "Send as message");
+      expect(sent()).toEqual([[ben, "about b1."]]);
+      expect(alert).toHaveBeenCalledTimes(1);
+      expect(document.body.textContent).not.toContain("about b1.");
+      expect(document.body.textContent).toContain("about b2.");
+    });
+
+    test.each(["ios", "android"])("an answer only ever sends the text it asked about (%s)", async (os) => {
+      platform.OS = os;
+      server[ben] = [story("b1"), story("b2"), story("b3")];
+      await open(ben);
+      await leave("first");
+      await tap("story-next");
+      await leave("second");
+      await tap("story-next");
+      server[ben] = server[ben].slice(1);
+      await render();
+      const [first] = alert.mock.calls;
+      // Another is lost while the dialog is open.
+      server[ben] = server[ben].slice(1);
+      await render();
+      expect(alert).toHaveBeenCalledTimes(1);
+      const send = first[2].find(
+        ({ text }: { text: string }) => text === "Send as message",
+      );
+      await act(async () => send.onPress());
+      // A late second press of the same dialog.
+      await act(async () => send.onPress());
+      expect(sent()).toEqual([[ben, "first"]]);
+      expect(asked()[1]).toContain("“second”");
+    });
+
+    test("a long text is shown whole, as another can begin the same", async () => {
+      await open(ben);
+      const long = `${"Same words. ".repeat(100)}But not the end.`;
+      await write(long);
+      server[ben] = server[ben].slice(1);
+      await render();
+      expect(asked()[0]).toContain(`“${long}”`);
+    });
+
+    test("a message that's refused stays in Messages, to retry or discard", async () => {
+      await open(ben);
+      await write("Nice");
+      server[ben] = server[ben].slice(1);
+      await render();
+      // Unfollowed just then.
+      deliver.mockRejectedValueOnce(new ConvexError("Follow each other."));
+      await answer(gone, "Send as message");
+      expect(notice()).toBe("Message not sent to ben. See Messages.");
+      await render(<UnsentShares scale={1} />);
+      const card = find("unsent-phone3")!;
+      expect(card.textContent).toContain("Message not sent to ben");
+      expect(card.textContent).toContain("Nice");
+      expect(card.textContent).toContain("Follow each other.");
+      expect(label("unsent-retry-phone3")).toBe(
+        "Try again, message “Nice” to ben",
+      );
+      deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+      await act(async () => {
+        const retry = find("unsent-retry-phone3")!;
+        retry.click();
+        retry.click();
+      });
+      expect(deliver).toHaveBeenCalledTimes(2);
+      expect(find("unsent-phone3")!.textContent).toContain("Too fast.");
+      await tap("unsent-discard-phone3");
+      expect(find("unsent-phone3")).toBe(null);
+    });
+
+    describe.each(["ios", "android"])("who gets it on %s", (os) => {
+      beforeEach(() => void (platform.OS = os));
+      const isOffline = () =>
+        findRecipient.mockResolvedValue({ status: "unknown" });
+      const isOnline = () =>
+        findRecipient.mockImplementation(async (id: string) => ({
+          status: "known",
+          person: profile(id),
+          canSend: !!canReply,
+        }));
+      const title = () => alert.mock.lastCall![0];
+      const said = () => alert.mock.lastCall![1];
+      const offered = () =>
+        alert.mock.lastCall![2].map(({ text }: { text: string }) => text);
+      const lose = async () => {
+        server[ben] = server[ben].slice(1);
+        await render();
+      };
+      const loseOne = async () => {
+        await open(ben);
+        await write("Nice");
+        await lose();
+      };
+      /** One that waits in Messages, which is open. */
+      const keepOne = async () => {
+        isOffline();
+        await loseOne();
+        await answer(gone, "Keep");
+        isOnline();
+        await render(<UnsentShares scale={1} />);
+        alert.mockClear();
+      };
+      /** Ben has another name, and Cat took his. */
+      const swap = () => {
+        names[ben] = "benny";
+        names[cat] = "ben";
+      };
+
+      test("the viewer names the account as it is now", async () => {
+        await open(ben);
+        await write("Nice");
+        swap();
+        await lose();
+        expect(findRecipient).toHaveBeenCalledWith(ben);
+        expect(said()).toContain("Your reply to benny wasn’t sent");
+        expect(said()).toContain("“Nice”");
+        expect(said()).toContain(
+          "You wrote this to ben, whose username is now benny.",
+        );
+        await answer(gone, "Send as message");
+        expect(sent()).toEqual([[ben, "Nice"]]);
+      });
+
+      test("a new name while the viewer's dialog is open is asked about again", async () => {
+        await loseOne();
+        expect(said()).toContain("Your reply to ben wasn’t sent");
+        swap();
+        await answer(gone, "Send as message");
+        expect(deliver).not.toHaveBeenCalled();
+        expect(alert).toHaveBeenCalledTimes(2);
+        expect(said()).toContain("Your reply to benny wasn’t sent");
+        // Everything still waits behind it.
+        await pass(20_000);
+        expect(shown()).toBe(undefined);
+        await answer(gone, "Send as message");
+        expect(sent()).toEqual([[ben, "Nice"]]);
+        expect(shown()).toBe("b2");
+      });
+
+      test("without an answer the viewer sends nothing and keeps it", async () => {
+        isOffline();
+        await loseOne();
+        expect(said()).toContain("“Nice”");
+        expect(said()).toContain("couldn’t check who that is now");
+        expect(offered()).toEqual(["Discard", "Keep", "Try again"]);
+        await answer(gone, "Try again");
+        expect(alert).toHaveBeenCalledTimes(2);
+        await answer(gone, "Keep");
+        expect(shown()).toBe("b2");
+        await render(<UnsentShares scale={1} />);
+        expect(find("unsent-phone2")!.textContent).toContain("Nice");
+        expect(deliver).not.toHaveBeenCalled();
+      });
+
+      test("it can be lost between the dialog and the answer too", async () => {
+        await loseOne();
+        isOffline();
+        await answer(gone, "Send as message");
+        expect(deliver).not.toHaveBeenCalled();
+        expect(said()).toContain("couldn’t check");
+        isOnline();
+        // The same name as was agreed to, so there's nothing left to ask.
+        await answer(gone, "Try again");
+        expect(sent()).toEqual([[ben, "Nice"]]);
+        expect(alert).toHaveBeenCalledTimes(2);
+      });
+
+      test.each(["closed", "not following"])(
+        "an account that's %s gets nothing, and the text is kept",
+        async (why) => {
+          await open(ben);
+          await write("Nice");
+          if (why === "closed") closed.add(ben);
+          else canReply = false;
+          await lose();
+          expect(offered()).toEqual(["Discard", "Keep"]);
+          expect(said()).toContain(
+            why === "closed"
+              ? "The account you wrote this to is no longer available."
+              : "You can message ben once you both follow each other.",
+          );
+          await answer(gone, "Keep");
+          await render(<UnsentShares scale={1} />);
+          const card = find("unsent-phone2")!;
+          expect(card.textContent).toContain("Nice");
+          expect(card.textContent).toContain(
+            why === "closed"
+              ? "Reply not sent, account unavailable"
+              : "not sent to ben",
+          );
+          expect(find("unsent-alone-phone2")).toBe(null);
+          expect(deliver).not.toHaveBeenCalled();
+          await tap("unsent-discard-phone2");
+          expect(find("unsent-phone2")).toBe(null);
+        },
+      );
+
+      test("a viewer that's closed while it's checked opens no dialog", async () => {
+        const check = Promise.withResolvers<object>();
+        findRecipient.mockReturnValueOnce(check.promise);
+        await loseOne();
+        await pass(20_000);
+        expect(shown()).toBe(undefined);
+        await render(<UnsentShares scale={1} />);
+        await act(async () =>
+          check.resolve({
+            status: "known",
+            person: profile(ben),
+            canSend: true,
+          }),
+        );
+        expect(alert).not.toHaveBeenCalled();
+        expect(find("unsent-phone2")!.textContent).toContain("Nice");
+      });
+
+      test("Messages shows and confirms the name as it is now", async () => {
+        await keepOne();
+        swap();
+        await render(<UnsentShares scale={1} />);
+        const card = find("unsent-phone2")!;
+        expect(card.textContent).toContain("not sent to benny");
+        expect(label("unsent-alone-phone2")).toBe(
+          "Send as message, reply “Nice” to benny’s story",
+        );
+        await tap("unsent-alone-phone2");
+        expect(title()).toBe("Send to benny as a message?");
+        expect(said()).toContain("“Nice”");
+        expect(said()).toContain("You wrote this to ben, whose");
+        // And again while it's open.
+        names[ben] = "benno";
+        await answer("Send to benny as a message?", "Send");
+        expect(deliver).not.toHaveBeenCalled();
+        await answer("Send to benno as a message?", "Send");
+        expect(sent()).toEqual([[ben, "Nice"]]);
+        expect(find("unsent-phone2")).toBe(null);
+      });
+
+      test("Messages doesn't rely on what it last heard", async () => {
+        await keepOne();
+        isOffline();
+        // The card still has the name from before.
+        await tap("unsent-alone-phone2");
+        expect(title()).toBe("Message not sent");
+        expect(offered()).toEqual(["Cancel", "Try again"]);
+        await answer("Message not sent", "Cancel");
+        expect(deliver).not.toHaveBeenCalled();
+        expect(find("unsent-phone2")!.textContent).toContain("Nice");
+        closed.add(ben);
+        findRecipient.mockResolvedValue({ status: "gone" });
+        await tap("unsent-alone-phone2");
+        expect(said()).toContain("no longer available");
+        expect(offered()).toEqual(["OK"]);
+        await answer("Message not sent", "OK");
+        expect(find("unsent-phone2")).not.toBe(null);
+      });
+
+      test("one that's discarded while it's checked isn't asked about", async () => {
+        await keepOne();
+        const check = Promise.withResolvers<object>();
+        findRecipient.mockReturnValueOnce(check.promise);
+        await tap("unsent-alone-phone2");
+        await tap("unsent-discard-phone2");
+        await act(async () => check.resolve({ status: "gone" }));
+        expect(alert).not.toHaveBeenCalled();
+        expect(deliver).not.toHaveBeenCalled();
+      });
+
+      test("signing out while it's checked ends it", async () => {
+        await keepOne();
+        const check = Promise.withResolvers<object>();
+        findRecipient.mockReturnValueOnce(check.promise);
+        await tap("unsent-alone-phone2");
+        signedIn.abort();
+        await act(async () => check.resolve({ status: "gone" }));
+        expect(alert).not.toHaveBeenCalled();
+      });
+
+      test("a refused message that's tried again asks about a new name", async () => {
+        await keepOne();
+        deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+        await tap("unsent-alone-phone2");
+        await answer("Send to ben as a message?", "Send");
+        alert.mockClear();
+        // The card hasn't heard of it yet.
+        findRecipient.mockImplementation(async () => ({
+          status: "known",
+          person: { ...profile(ben), username: "benny" },
+          canSend: true,
+        }));
+        await tap("unsent-retry-phone3");
+        expect(deliver).toHaveBeenCalledTimes(1);
+        await answer("Send to benny as a message?", "Send");
+        // Still the same message, so it can't arrive twice.
+        expect(deliver.mock.calls.map(([{ clientId }]) => clientId)).toEqual([
+          "phone3",
+          "phone3",
+        ]);
+        expect(find("unsent-phone3")).toBe(null);
+      });
+
+      describe("when a reply to a story that's still on is tried again", () => {
+        const asReply = (name: string) => `Send to ${name} as a reply?`;
+        const attempts = () =>
+          deliver.mock.calls.map(([{ clientId, to, text, storyId }]) => [
+            clientId,
+            to,
+            text,
+            storyId,
+          ]);
+        const same = ["phone2", ben, "Nice", "b1"];
+        const isKept = () => {
+          expect(attempts()).toEqual([same]);
+          expect(find("unsent-phone2")!.textContent).toContain("Nice");
+          expect(find("unsent-retry-phone2")).not.toBe(null);
+        };
+        beforeEach(async () => {
+          deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+          await open(ben);
+          await write("Nice");
+          await tap("story-reply-send");
+          await render(<UnsentShares scale={1} />);
+        });
+
+        test("the same name needs no dialog, and it's the same message", async () => {
+          await tap("unsent-retry-phone2");
+          expect(findRecipient.mock.calls).toEqual([[ben]]);
+          expect(alert).not.toHaveBeenCalled();
+          expect(attempts()).toEqual([same, same]);
+          expect(find("unsent-phone2")).toBe(null);
+        });
+
+        test.each([true, false])(
+          "a new name is asked about, and again if it changes (on the card: %s)",
+          async (isOnCard) => {
+            swap();
+            if (isOnCard) {
+              await render(<UnsentShares scale={1} />);
+              expect(find("unsent-phone2")!.textContent).toContain("to benny");
+            }
+            await tap("unsent-retry-phone2");
+            expect(title()).toBe(asReply("benny"));
+            expect(said()).toContain("“Nice”");
+            expect(said()).toContain(
+              "You wrote this to ben, whose username is now benny.",
+            );
+            isKept();
+            names[ben] = "benno";
+            await answer(asReply("benny"), "Send");
+            isKept();
+            await answer(asReply("benno"), "Cancel");
+            isKept();
+            await tap("unsent-retry-phone2");
+            await answer(asReply("benno"), "Send");
+            expect(attempts()).toEqual([same, same]);
+            expect(find("unsent-phone2")).toBe(null);
+          },
+        );
+
+        test("offline it's kept, and goes once it could be checked", async () => {
+          isOffline();
+          await tap("unsent-retry-phone2");
+          expect(said()).toContain("couldn’t check who that is now");
+          expect(offered()).toEqual(["Cancel", "Try again"]);
+          await answer("Message not sent", "Cancel");
+          isKept();
+          await tap("unsent-retry-phone2");
+          isOnline();
+          await answer("Message not sent", "Try again");
+          expect(attempts()).toEqual([same, same]);
+        });
+
+        test.each(["gone", "not following"])(
+          "an account that's %s gets nothing, and it's kept",
+          async (why) => {
+            // The card hasn't heard of it yet.
+            findRecipient.mockResolvedValue(
+              why === "gone"
+                ? { status: "gone" }
+                : { status: "known", person: profile(ben), canSend: false },
+            );
+            await tap("unsent-retry-phone2");
+            expect(offered()).toEqual(["OK"]);
+            expect(said()).toContain(
+              why === "gone" ? "no longer available" : "once you both follow",
+            );
+            await answer("Message not sent", "OK");
+            isKept();
+          },
+        );
+
+        test("it doesn't become a message unasked if the story goes meanwhile", async () => {
+          const check = Promise.withResolvers<object>();
+          findRecipient.mockReturnValueOnce(check.promise);
+          await tap("unsent-retry-phone2");
+          await lose();
+          await act(async () =>
+            check.resolve({
+              status: "known",
+              person: profile(ben),
+              canSend: true,
+            }),
+          );
+          expect(attempts()).toEqual([same]);
+          expect(title()).toBe("Send to ben as a message?");
+          expect(said()).toContain("This story is no longer available.");
+          await answer("Send to ben as a message?", "Send");
+          expect(attempts()).toEqual([same, ["phone3", ben, "Nice", undefined]]);
+        });
+
+        test("nor if its time is up while the dialog is open", async () => {
+          server[ben][0].expiresAt = Date.now() + 4000;
+          deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+          await open(ben);
+          await write("Late");
+          await tap("story-reply-send");
+          await render(<UnsentShares scale={1} />);
+          swap();
+          const id = deliver.mock.lastCall![0].clientId;
+          await tap(`unsent-retry-${id}`);
+          expect(title()).toBe(asReply("benny"));
+          await pass(4000);
+          await answer(asReply("benny"), "Send");
+          expect(deliver).toHaveBeenCalledTimes(2);
+          expect(title()).toBe("Send to benny as a message?");
+        });
+
+        test.each([true, false])("leaving Messages while it's checked sends nothing unconfirmed (renamed on the card: %s)", async (isOnCard) => {
+          if (isOnCard) {
+            swap();
+            await render(<UnsentShares scale={1} />);
+          }
+          const check = Promise.withResolvers<object>();
+          findRecipient.mockReturnValueOnce(check.promise);
+          await tap("unsent-retry-phone2");
+          await render(<div />);
+          if (!isOnCard) swap();
+          await act(async () =>
+            check.resolve({
+              status: "known",
+              person: profile(ben),
+              canSend: true,
+            }),
+          );
+          expect(alert).not.toHaveBeenCalled();
+          expect(notice()).toBe("Message not sent. See Messages.");
+          await render(<UnsentShares scale={1} />);
+          isKept();
+        });
+      });
+    });
+
+    test.each([true, false])(
+      "offline, a story that ended meanwhile isn't shown on coming back (%s)",
+      async (isSameClock) => {
+        deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+        server[ben][0].expiresAt = Date.now() + 60_000;
+        await open(ben);
+        await write("Nice");
+        await tap("story-reply-send");
+        await render(<UnsentShares scale={1} />);
+        expect(find("ahead")).not.toBe(null);
+        vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error())));
+        await turn("background");
+        // The phone sleeps, and only its clock goes on.
+        vi.setSystemTime(Date.now() + (isSameClock ? 61_000 : 30_000));
+        await turn("active");
+        expect(!!find("ahead")).toBe(!isSameClock);
+        const card = find("unsent-phone2")!;
+        expect(card.textContent).toContain("Nice");
+        expect(!!find("unsent-alone-phone2")).toBe(isSameClock);
+        expect(!!find("unsent-retry-phone2")).toBe(!isSameClock);
+      },
+    );
+
+    describe.each(["ios", "android"])("offline on %s", (os) => {
+      const minute = 60_000;
+      beforeEach(() => void (platform.OS = os));
+      const goOffline = () =>
+        vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error())));
+      /** The phone sleeps, while only its clock goes on, or is set. */
+      const sleep = async (ms: number) => {
+        await turn("background");
+        vi.setSystemTime(Date.now() + ms);
+        await turn("active");
+      };
+
+      test.each([61_000, 60 * minute, 3000])(
+        "a preview that went stays away when the clock is set back (by %s)",
+        async (back) => {
+          deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+          server[ben][0].expiresAt = Date.now() + minute;
+          await open(ben);
+          await write("Nice");
+          await tap("story-reply-send");
+          await render(<UnsentShares scale={1} />);
+          expect(find("ahead")).not.toBe(null);
+          goOffline();
+          await sleep(61_000);
+          expect(find("ahead")).toBe(null);
+          // By as much it agrees with what the phone counted itself.
+          await sleep(-back);
+          expect(find("ahead")).toBe(null);
+          // Nor in a list that's opened anew, or later on.
+          await render(<div />);
+          await render(<UnsentShares scale={1} />);
+          await pass(5000);
+          expect(find("ahead")).toBe(null);
+          const card = find("unsent-phone2")!;
+          expect(card.textContent).toContain("Story unavailable");
+          expect(card.textContent).toContain("Nice");
+          expect(find("unsent-retry-phone2")).toBe(null);
+        },
+      );
+
+      test("only the server can say that it's not over after all", async () => {
+        deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+        server[ben][0].expiresAt = Date.now() + minute;
+        const right = Date.now();
+        await open(ben);
+        await write("Nice");
+        await tap("story-reply-send");
+        await render(<UnsentShares scale={1} />);
+        const online = fetch;
+        goOffline();
+        await sleep(60 * minute);
+        expect(find("ahead")).toBe(null);
+        vi.stubGlobal("fetch", online);
+        await sleep(right - Date.now());
+        expect(find("ahead")).not.toBe(null);
+      });
+
+      test.each([0, -61_000, -60 * minute])(
+        "texts of stories that may be over are kept when the viewer closes (%s)",
+        async (change) => {
+          server[ben][0].expiresAt = Date.now() + minute;
+          await open(ben);
+          await leave("Nice");
+          goOffline();
+          await sleep(61_000);
+          if (change) await sleep(change);
+          expect(alert).not.toHaveBeenCalled();
+          await render(<UnsentShares scale={1} />);
+          expect(notice()).toBe("Reply not sent to ben. See Messages.");
+          expect(find("ahead")).toBe(null);
+          expect(find("unsent-phone2")!.textContent).toContain("Nice");
+          // Opening and closing the viewer again adds nothing.
+          await open(ben);
+          await render(<UnsentShares scale={1} />);
+          expect(
+            document.querySelectorAll('[data-testid^="unsent-phone"]'),
+          ).toHaveLength(1);
+          await tap("unsent-alone-phone2");
+          await answer("Send to ben as a message?", "Send");
+          expect(sent()).toEqual([[ben, "Nice"]]);
+          expect(find("unsent-phone2")).toBe(null);
+        },
+      );
+
+      test("so is one if the clock was set back before the app was", async () => {
+        server[ben][0].expiresAt = Date.now() + minute;
+        await open(ben);
+        await leave("Nice");
+        goOffline();
+        // Nothing says how long the phone slept.
+        await sleep(-60 * minute);
+        await render(<UnsentShares scale={1} />);
+        expect(find("unsent-phone2")!.textContent).toContain("Nice");
+        // It may not be over, so it can still go as a reply.
+        await tap("unsent-retry-phone2");
+        expect(deliver.mock.calls).toEqual([
+          [
+            {
+              clientId: "phone2",
+              to: ben,
+              text: "Nice",
+              mediaIds: [],
+              storyId: "b1",
+            },
+          ],
+        ]);
+      });
+
+      test("one that's surely on is given up by closing, as before", async () => {
+        await open(ben);
+        await leave("Nice");
+        await render(<UnsentShares scale={1} />);
+        expect(find("unsent-phone2")).toBe(null);
+      });
+    });
+
+    test.each(["ios", "android"])(
+      "recovered texts can be told apart, and one is shown whole before it's sent (%s)",
+      async (os) => {
+        platform.OS = os;
+        const long = "Same words. ".repeat(150);
+        await open(ben);
+        await leave(`${long}One`);
+        await tap("story-next");
+        await leave(`${long}Two`);
+        server[ben] = [story("b3")];
+        await render();
+        // Closed while the first is asked about. Both are safe already.
+        await render(<UnsentShares scale={1} />);
+        const cards = Array.from(
+          document.querySelectorAll<HTMLElement>('[data-testid^="unsent-phone"]'),
+        );
+        expect(cards).toHaveLength(2);
+        const card = cards.find((one) => one.textContent!.includes("Two"))!;
+        const other = cards.find((one) => one !== card)!;
+        expect(other.textContent).toContain(`${long}One`);
+        expect(card.textContent).toContain(`${long}Two`);
+        expect(
+          cards.map((one) => /\((\d of 2)\)/.exec(one.textContent!)?.[1]),
+        ).toEqual(["1 of 2", "2 of 2"]);
+        // So that the next dialog isn't behind the viewer's.
+        forgetAlerts();
+        alert.mockClear();
+
+        const id = card.dataset.testid!.replace("unsent-", "");
+        await act(async () => {
+          find(`unsent-alone-${id}`)!.click();
+          find(`unsent-alone-${id}`)!.click();
+        });
+        expect(alert).toHaveBeenCalledTimes(1);
+        expect(asked()).toEqual([`“${long}Two”`]);
+        expect(deliver).not.toHaveBeenCalled();
+        await answer("Send to ben as a message?", "Cancel");
+        expect(deliver).not.toHaveBeenCalled();
+        await tap(`unsent-alone-${id}`);
+        await answer("Send to ben as a message?", "Send");
+        await answer("Send to ben as a message?", "Send");
+        expect(sent()).toEqual([[ben, `${long}Two`]]);
+        const left = document.querySelectorAll('[data-testid^="unsent-phone"]');
+        expect(Array.from(left, (one) => one === other)).toEqual([true]);
+        expect(other.textContent).not.toContain("1 of");
+      },
+    );
+
+    test.each([false, true])(
+      "nothing goes on behind the dialog, and then it's as before (paused: %s)",
+      async (isPausedBefore) => {
+        server[ben] = [story("b1"), story("b2"), story("b3")];
+        await open(ben);
+        await leave("Nice");
+        await tap("story-next");
+        await pass(3000);
+        if (isPausedBefore) await tap("story-pause");
+        server[ben] = server[ben].slice(1);
+        await render();
+        expect(alert).toHaveBeenCalledTimes(1);
+        await pass(60_000);
+        // Nor by something that was on its way already.
+        await tap("story-next");
+        await tap("story-previous");
+        expect(shown()).toBe("b2");
+        await answer(gone, "Discard");
+        await pass(1900);
+        expect(shown()).toBe("b2");
+        await pass(200);
+        expect(shown()).toBe(isPausedBefore ? "b2" : "b3");
+      },
+    );
+
+    test("the next story isn't opened or seen until the dialog is answered", async () => {
+      await open(ben);
+      await write("Nice");
+      markSeen.mockClear();
+      server[ben] = server[ben].slice(1);
+      await render();
+      await pass(60_000);
+      expect(shown()).toBe(undefined);
+      expect(markSeen).not.toHaveBeenCalled();
+      expect(router.back).not.toHaveBeenCalled();
+      await answer(gone, "Discard");
+      expect(shown()).toBe("b2");
+      expect(markSeen.mock.calls).toEqual([[{ id: "b2" }]]);
+    });
+
+    test("one that gets there behind the dialog isn't seen yet", async () => {
+      const video = { path: "/v", duration: 9 };
+      server[ben] = [story("b1"), { ...story("b2"), video }];
+      await open(ben);
+      await leave("Nice");
+      await tap("story-next");
+      markSeen.mockClear();
+      server[ben] = server[ben].slice(1);
+      await render();
+      await act(async () => players.at(-1)!.load(9));
+      expect(markSeen).not.toHaveBeenCalled();
+      await answer(gone, "Discard");
+      expect(markSeen.mock.calls).toEqual([[{ id: "b2" }]]);
+    });
+
+    test("a video stops behind the dialog, and goes on after", async () => {
+      const video = { path: "/v", duration: 9 };
+      server[ben] = [story("b1"), { ...story("b2"), video }];
+      await open(ben);
+      await leave("Nice");
+      await tap("story-next");
+      await act(async () => players.at(-1)!.load(9));
+      expect(playing()).toHaveLength(1);
+      server[ben] = server[ben].slice(1);
+      await render();
+      expect(playing()).toHaveLength(0);
+      await answer(gone, "Discard");
+      expect(playing()).toHaveLength(1);
+      expect(label("story-pause")).toBe("Pause story");
+    });
+
+    test("Android closing the keyboard for the dialog doesn't end the writing", async () => {
+      await open(ben);
+      await leave("Nice");
+      await tap("story-next");
+      await write("And this");
+      server[ben] = server[ben].slice(1);
+      await render();
+      await act(async () => emitKeyboard("keyboardDidHide"));
+      await answer(gone, "Discard");
+      expect(field()!.value).toBe("And this");
+      await pass(20_000);
+      expect(shown()).toBe("b2");
+      await tap("story-stop-writing");
+      expect(find("story-stop-writing")).toBe(null);
+    });
+
+    test("a video stands still too", async () => {
+      server = {
+        [ben]: [{ ...story("b1"), video: { path: "/v", duration: 9 } }],
+      };
+      await open(ben);
+      await act(async () => players[0].load(9));
+      expect(playing()).toHaveLength(1);
+      await start();
+      expect(playing()).toHaveLength(0);
+      await tap("story-stop-writing");
+      expect(playing()).toHaveLength(1);
+    });
   });
 
   describe("liking one", () => {

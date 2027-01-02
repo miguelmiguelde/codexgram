@@ -67,6 +67,9 @@ const announce = vi.fn();
 const seeOutbox = vi.fn<(outbox: ReturnType<typeof useOutbox>) => void>();
 const outbox = () => seeOutbox.mock.lastCall![0];
 
+vi.mock("@/chat/use-confirmed-send", () => ({
+  useConfirmedSend: () => () => {},
+}));
 vi.mock("convex/react", async (original) => ({
   ...(await original<object>()),
   useQuery: (query: Parameters<typeof getFunctionName>[0]) =>

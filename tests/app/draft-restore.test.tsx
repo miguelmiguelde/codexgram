@@ -26,6 +26,7 @@ const app = vi.hoisted(() => ({
 }));
 
 // Dialogs waiting for their turn have their own tests. See alert.test.ts.
+vi.mock("@/Notice", () => ({ useNotice: () => () => {} }));
 vi.mock("@/alert", () => ({ Alert: { alert: (...args: unknown[]) => alert(...args) }, forgetAlerts() {} }));
 vi.mock("react-native", async () =>
   (await import("./react-native")).reactNative({

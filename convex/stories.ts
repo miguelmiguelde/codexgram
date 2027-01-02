@@ -16,6 +16,7 @@ import {
 import { attach, discardUnused, photoPlaces } from "./media";
 import { videoDeliveryUrl } from "./model/cloudinary";
 import { photoExpired } from "./model/errors";
+import { areMutual } from "./model/follows";
 import { limit, maxFollowing } from "./model/limits";
 import { maxStories, storyLifetime } from "./model/photos";
 import {
@@ -24,6 +25,7 @@ import {
   findStoryLike,
   findStoryView,
   findViewCount,
+  findVisibleStory,
   isOver,
 } from "./model/stories";
 import { findVideo } from "./model/videos";
@@ -134,6 +136,11 @@ export const byAuthor = query({
   returns: v.union(
     v.object({
       author: profileView,
+      /**
+       * Whether this member can reply right now, by the same rule as messages.
+       * Left out for their own.
+       */
+      canReply: v.optional(v.boolean()),
       stories: v.array(
         v.object({
           id: v.id("stories"),
@@ -186,7 +193,11 @@ export const byAuthor = query({
         };
       }),
     );
-    return { author, stories };
+    return {
+      author,
+      ...(!own && { canReply: await areMutual(ctx, viewer._id, authorId) }),
+      stories,
+    };
   },
 });
 
@@ -340,14 +351,9 @@ export const setLike = mutation({
   returns: v.null(),
   handler: async (ctx, { id, liked }) => {
     const viewer = await requireViewer(ctx);
-    const story = await ctx.db.get("stories", id);
+    const story = await findVisibleStory(ctx, viewer._id, id, Date.now());
     // The same answer whether it's gone or not for them to see.
-    if (
-      !story ||
-      isOver(story, Date.now()) ||
-      !(await canSeeStories(ctx, viewer._id, story.authorId))
-    )
-      throw new ConvexError("This story is no longer available.");
+    if (!story) throw new ConvexError("This story is no longer available.");
     if (story.authorId === viewer._id)
       throw new ConvexError("You can’t like your own story.");
     const like = await findStoryLike(ctx, id, viewer._id);
@@ -478,8 +484,7 @@ export const videoUrl = internalQuery({
 async function findShown(ctx: QueryCtx, storyId: string, now: number) {
   const viewer = await getViewer(ctx);
   const id = ctx.db.normalizeId("stories", storyId);
-  const story = viewer && id && (await ctx.db.get("stories", id));
-  if (!story || isOver(story, now)) return null;
-  if (!(await canSeeStories(ctx, viewer._id, story.authorId))) return null;
-  return await ctx.db.get("media", story.mediaId);
+  const story =
+    viewer && id && (await findVisibleStory(ctx, viewer._id, id, now));
+  return story ? await ctx.db.get("media", story.mediaId) : null;
 }

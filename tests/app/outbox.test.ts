@@ -2,6 +2,7 @@ import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { abortWith } from "@/abort-with";
 import { OutboxQueue } from "@/chat/outbox-queue";
+import type { Profile } from "@/feed/profiles";
 import type { Photo } from "@/photos/picker";
 import { preparePhoto } from "@/photos/prepare";
 import type { Id } from "../../convex/_generated/dataModel";
@@ -39,6 +40,7 @@ function setup() {
       return `message${delivered.length}` as Id<"messages">;
     }),
     abandon: vi.fn(async (_: Id<"media">[]): Promise<unknown> => null),
+    onReplied: vi.fn(),
     newId: () => `client${++ids}`,
   };
   const queue = new OutboxQueue(server);
@@ -554,5 +556,217 @@ describe("preparing a photo", () => {
       "new",
     );
     expect(onUploaded).toHaveBeenCalledWith("new");
+  });
+});
+
+describe("replies to a story", () => {
+  const person = { id: bob, username: "bob" } as Profile;
+  const story = {
+    id: "story1" as Id<"stories">,
+    photo: "/story-photos/story1/full",
+    isVideo: false,
+    expiresAt: 1,
+  };
+  const gone = "This story is no longer available.";
+
+  test("goes out in turn, names its story, and says that it arrived", async () => {
+    const { queue, server, delivered } = setup();
+    queue.send(bob, "before");
+    const sent = queue.reply(person, story, "Nice!");
+    expect(queue.getState().items[0]).toMatchObject({
+      text: "Nice!",
+      reply: { storyId: "story1", preview: story },
+    });
+    expect(server.onReplied).not.toHaveBeenCalled();
+    await sent;
+    expect(delivered).toEqual([
+      // An older backend would refuse a field it doesn't know.
+      { clientId: "client1", to: bob, text: "before", mediaIds: [] },
+      {
+        clientId: "client2",
+        to: bob,
+        text: "Nice!",
+        mediaIds: [],
+        storyId: "story1",
+      },
+    ]);
+    expect(server.onReplied.mock.calls).toEqual([[person, true, false]]);
+    expect(queue.getState().items).toEqual([]);
+  });
+
+  test("one that fails is kept, and a retry is the same message", async () => {
+    const { queue, server } = setup();
+    server.deliver.mockRejectedValueOnce(new ConvexError("Nope."));
+    await queue.reply(person, story, "Nice!");
+    expect(server.onReplied.mock.calls).toEqual([[person, false, false]]);
+    expect(queue.getState().items).toMatchObject([
+      { text: "Nice!", error: "Nope." },
+    ]);
+    await Promise.all([queue.retry("client1"), queue.retry("client1")]);
+    expect(server.deliver.mock.calls.map(([{ clientId }]) => clientId)).toEqual([
+      "client1",
+      "client1",
+    ]);
+    expect(server.onReplied).toHaveBeenLastCalledWith(person, true, false);
+  });
+
+  test("nothing of a story that's gone is kept, and only the text can go", async () => {
+    const { queue, server, delivered } = setup();
+    server.deliver.mockRejectedValueOnce(new ConvexError("Nope."));
+    await queue.reply(person, story, "Nice!");
+    queue.forgetStory("another" as Id<"stories">);
+    expect(queue.getState().items[0].reply!.preview).toBe(story);
+    queue.forgetStory(story.id);
+    const [item] = queue.getState().items;
+    expect(item).toMatchObject({ text: "Nice!", error: gone });
+    expect(item.reply!.preview).toBe(null);
+    expect(JSON.stringify(item)).not.toContain("story-photos");
+    await queue.retry("client1");
+    expect(server.deliver).toHaveBeenCalledTimes(1);
+    const sent = queue.sendAlone("client1", person);
+    expect(queue.sendAlone("client1", person)).toBe(undefined);
+    await sent;
+    expect(delivered).toEqual([
+      { clientId: "client2", to: bob, text: "Nice!", mediaIds: [] },
+    ]);
+    expect(queue.getState().items).toEqual([]);
+  });
+
+  test("one that waits for its turn isn't sent once the story is gone", async () => {
+    const { queue, server, texts } = setup();
+    const slow = deferred<Id<"media">>();
+    server.upload.mockReturnValueOnce(slow.promise);
+    queue.send(bob, "photo", [photo]);
+    const sent = queue.reply(person, story, "Nice!");
+    queue.forgetStory(story.id);
+    slow.resolve("media" as Id<"media">);
+    await sent;
+    expect(texts()).toEqual(["photo"]);
+    expect(server.onReplied.mock.calls).toEqual([[person, false, false]]);
+  });
+
+  test("the server decides about one it may have already", async () => {
+    const { queue, server } = setup();
+    const answer = deferred<Id<"messages">>();
+    server.deliver.mockReturnValueOnce(answer.promise);
+    const sent = queue.reply(person, story, "Nice!");
+    await vi.waitFor(() => expect(server.deliver).toHaveBeenCalled());
+    queue.forgetStory(story.id);
+    expect(queue.getState().items).toMatchObject([
+      { delivering: true, reply: { preview: null } },
+    ]);
+    expect(queue.getState().items[0].error).toBe(undefined);
+    // It could arrive twice.
+    expect(queue.sendAlone("client1", person)).toBe(undefined);
+    answer.resolve("m" as Id<"messages">);
+    await sent;
+    expect(queue.getState().items).toEqual([]);
+    expect(server.onReplied.mock.calls).toEqual([[person, true, false]]);
+  });
+
+  test("one that was discarded says nothing", async () => {
+    const { queue, server } = setup();
+    const slow = deferred<Id<"media">>();
+    server.upload.mockReturnValueOnce(slow.promise);
+    queue.send(bob, "photo", [photo]);
+    const sent = queue.reply(person, story, "Nice!");
+    queue.discard("client2");
+    slow.resolve("media" as Id<"media">);
+    await sent;
+    expect(server.onReplied).not.toHaveBeenCalled();
+  });
+
+  test("one sent by itself is kept if it's refused, and isn't sent twice", async () => {
+    const { queue, server, delivered } = setup();
+    const id = queue.keepReply(person, story.id, "Nice!");
+    expect(queue.getState().items).toMatchObject([
+      { clientId: id, text: "Nice!", error: gone, reply: { preview: null } },
+    ]);
+    // It's only kept. The member decides.
+    await queue.retry(id);
+    expect(server.deliver).not.toHaveBeenCalled();
+    server.deliver.mockRejectedValueOnce(new ConvexError("Nope."));
+    await Promise.all([queue.sendAlone(id, person), queue.sendAlone(id, person)]);
+    expect(server.deliver).toHaveBeenCalledTimes(1);
+    const [item, ...others] = queue.getState().items;
+    expect(others).toEqual([]);
+    expect(item).toMatchObject({ text: "Nice!", error: "Nope.", alone: person });
+    expect(item.reply).toBe(undefined);
+    expect(server.onReplied.mock.calls).toEqual([[person, false, true]]);
+    await Promise.all([
+      queue.retry(item.clientId),
+      queue.retry(item.clientId),
+      queue.sendAlone(item.clientId, person),
+    ]);
+    // The same message both times, and nothing an older backend doesn't know.
+    const message = {
+      clientId: item.clientId,
+      to: bob,
+      text: "Nice!",
+      mediaIds: [],
+    };
+    expect(server.deliver.mock.calls).toEqual([[message], [message]]);
+    expect(delivered).toEqual([message]);
+    expect(server.onReplied).toHaveBeenLastCalledWith(person, true, true);
+    expect(queue.getState().items).toEqual([]);
+  });
+
+  test("goes to the account it was for, by whatever name that has now", async () => {
+    const { queue, server, delivered } = setup();
+    const id = queue.keepReply(person, story.id, "Nice!");
+    // Another member who took the name.
+    queue.sendAlone(id, { ...person, id: carol });
+    expect(server.deliver).not.toHaveBeenCalled();
+    expect(queue.find(id)).toMatchObject({ text: "Nice!", error: gone });
+    server.deliver.mockRejectedValueOnce(new ConvexError("Nope."));
+    await queue.sendAlone(id, { ...person, username: "bobby" });
+    const [item] = queue.getState().items;
+    expect(item.alone!.username).toBe("bobby");
+    await queue.sendAlone(item.clientId, { ...person, id: carol });
+    expect(delivered).toEqual([]);
+    server.deliver.mockRejectedValueOnce(new ConvexError("Nope."));
+    await queue.sendAlone(item.clientId, { ...person, username: "rob" });
+    expect(queue.find(item.clientId)!.alone!.username).toBe("rob");
+    await queue.sendAlone(item.clientId, { ...person, username: "rob" });
+    expect(delivered).toMatchObject([{ to: bob, text: "Nice!" }]);
+  });
+
+  test("one that's tried again as a reply stays the same, for the same account", async () => {
+    const { queue, server, delivered } = setup();
+    server.deliver.mockRejectedValueOnce(new ConvexError("Too fast."));
+    await queue.reply(person, story, "Nice!");
+    // Another member who took the name.
+    queue.resendReply("client1", { ...person, id: carol });
+    expect(server.deliver).toHaveBeenCalledTimes(1);
+    const bobby = { ...person, username: "bobby" };
+    await Promise.all([
+      queue.resendReply("client1", bobby),
+      queue.resendReply("client1", bobby),
+    ]);
+    expect(delivered).toEqual([
+      {
+        clientId: "client1",
+        to: bob,
+        text: "Nice!",
+        mediaIds: [],
+        storyId: story.id,
+      },
+    ]);
+    expect(server.onReplied).toHaveBeenLastCalledWith(bobby, true, false);
+    // Without its story it's no reply any more.
+    const id = queue.keepReply(person, story.id, "Late");
+    expect(queue.resendReply(id, person)).toBe(undefined);
+    expect(server.deliver).toHaveBeenCalledTimes(2);
+  });
+
+  test("kept ones are told apart, whichever is answered first", async () => {
+    const { queue, texts } = setup();
+    const ids = ["one", "two", "three"].map((text) =>
+      queue.keepReply(person, story.id, text),
+    );
+    queue.discard(ids[0]);
+    await queue.sendAlone(ids[2], person);
+    expect(texts()).toEqual(["three"]);
+    expect(queue.getState().items.map(({ text }) => text)).toEqual(["two"]);
   });
 });

@@ -7,6 +7,7 @@ import { dayAbove, mergeMessages, newestSeen } from "@/chat/timeline";
 import { MessageMenu } from "@/chat/MessageMenu";
 import { messageKey } from "@/chat/photo-timeline";
 import { useReactions } from "@/chat/reactions";
+import { useConfirmedSend } from "@/chat/use-confirmed-send";
 import { useDeleteMessage } from "@/chat/use-delete-message";
 import { useFeedSession } from "@/feed/FeedSession";
 import { openProfile } from "@/feed/open-profile";
@@ -26,6 +27,7 @@ import { useSavePhotos } from "@/photos/save-photos";
 import type { Recovered } from "@/photos/use-recovered-photo";
 import { routeId } from "@/route-id";
 import { useSessionState } from "@/session/ConvexSession";
+import { useServerTime } from "@/stories/server-time";
 import { useLoadOnDemand } from "@/use-load-until";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -91,8 +93,10 @@ function Chat({ id }: { id: string | null }) {
     atLeast: 15,
     count: 30,
   });
-  const { items, sentPhotos, send, retry, discard, forgetPhoto } = useOutbox();
+  const { items, sentPhotos, send, retry, discard, forgetPhoto } =
+    useOutbox();
   useForgetDeleted(history, forgetPhoto);
+  const confirmSend = useConfirmedSend();
   const { askToDelete } = useDeleteMessage();
   const { reactionsOf, choicesFor } = useReactions();
   const { saveAll, progressOf } = useSavePhotos();
@@ -197,8 +201,24 @@ function Chat({ id }: { id: string | null }) {
   );
   useMarkRead(person?.id, seen?.id, thread?.unread ?? 0);
 
+  const stories = [
+    ...items.map(({ reply }) => reply?.preview),
+    ...history.results.map(({ story }) => story),
+  ];
+  // The server can be late to say that one is over, or out of reach.
+  const time = useServerTime(stories.flatMap((one) => one?.expiresAt ?? []));
+  const whileOn = (story: BubbleMessage["story"]) =>
+    story && (story.expiresAt > time.latest ? story : null);
+
   function showFailed(item: Outgoing) {
-    Alert.alert("Message not sent", item.error, [
+    const { share, reply, alone, text } = item;
+    const about = share ? share.preview : whileOn(reply?.preview);
+    // It can be the only thing left of it, so this says which one it is.
+    const to = reply || alone ? person?.username : undefined;
+    const sendTo = (asReply: boolean) =>
+      confirmSend(item.clientId, { confirmed: to, asReply });
+    const message = to ? `${item.error}\n\nTo ${to}: “${text}”` : item.error;
+    Alert.alert("Message not sent", message, [
       { text: "Cancel", style: "cancel" },
       {
         text: "Delete",
@@ -206,10 +226,22 @@ function Chat({ id }: { id: string | null }) {
         onPress: () => discard(item.clientId),
       },
       // A post that's gone, or for someone who can't get it, would only fail
-      // again.
-      ...(item.share && !(item.share.preview && thread?.canSend)
-        ? []
-        : [{ text: "Try again", onPress: () => retry(item.clientId) }]),
+      // again. So would a reply, but its text can still be sent.
+      ...((share || reply) && !(about && thread?.canSend)
+        ? reply && thread?.canSend
+          ? [
+              {
+                text: "Send as message",
+                onPress: () => sendTo(false),
+              },
+            ]
+          : []
+        : [{
+            text: "Try again",
+            // A reply, or what's left of one, goes to who has that account now.
+            onPress: () =>
+              reply || alone ? sendTo(!!reply) : retry(item.clientId),
+          }]),
     ]);
   }
 
@@ -259,6 +291,7 @@ function Chat({ id }: { id: string | null }) {
         outgoing: true,
         text: item.text,
         post: item.share?.preview,
+        story: whileOn(item.reply?.preview),
         onOpenPost: () => item.share && openPost(item.share.postId),
         photos: item.photos.map(({ file, progress }, position) => ({
           position,
@@ -281,6 +314,7 @@ function Chat({ id }: { id: string | null }) {
     // The same key as while sending, so the bubble doesn't remount.
     history.results.map((row) => ({
       ...row,
+      story: whileOn(row.story),
       reactions: reactionsOf(row),
       canReact: !!row.reactions && !!thread?.canSend,
       key: row.clientId ?? row.id,

@@ -2,6 +2,7 @@ import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { findSave } from "./saves";
+import { findVisibleStory } from "./stories";
 import { findVideo } from "./videos";
 
 /**
@@ -56,6 +57,17 @@ export const sharedPostView = v.object({
   author: v.object({ username: v.string(), avatar: v.optional(v.string()) }),
   photo: v.string(),
   caption: v.string(),
+});
+
+/** A story as it's shown in a reply to it. */
+export const repliedStoryView = v.object({
+  id: v.id("stories"),
+  /** Answers only who may see the story, for as long as it's there. */
+  photo: v.string(),
+  /** `photo` is its first frame then. */
+  isVideo: v.boolean(),
+  // The server can be late to say that it's over.
+  expiresAt: v.number(),
 });
 
 /** Builds client-safe records, loading each profile once per query. */
@@ -152,5 +164,18 @@ export function viewsFor(ctx: QueryCtx, viewerId: Id<"profiles">) {
     };
   }
 
-  return { build, profile, post, posts, sharedPost };
+  /** Null once it's over or deleted, or if the viewer may no longer see it. */
+  async function repliedStory(id: Id<"stories">) {
+    const story = await findVisibleStory(ctx, viewerId, id, Date.now());
+    return (
+      story && {
+        id,
+        photo: `/story-photos/${id}/full`,
+        isVideo: (await findVideo(ctx, story.mediaId)) !== null,
+        expiresAt: story.expiresAt,
+      }
+    );
+  }
+
+  return { build, profile, post, posts, sharedPost, repliedStory };
 }

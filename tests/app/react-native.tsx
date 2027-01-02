@@ -1,4 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type Ref } from "react";
+
+const keyboardListeners = new Map<string, Set<() => void>>();
+/** What the phone says about its keyboard. */
+export const emitKeyboard = (event: string) =>
+  keyboardListeners.get(event)?.forEach((listener) => listener());
 
 /** Stands in for React Native, for `vi.mock`. Shows its views as elements. */
 export function reactNative({
@@ -156,9 +161,15 @@ export function reactNative({
       testID,
       value,
       onChangeText,
+      onFocus,
       onBlur,
       maxLength,
+      accessibilityLabel,
+      ref,
     }: {
+      ref?: Ref<HTMLInputElement>;
+      accessibilityLabel?: string;
+      onFocus?: () => void;
       testID: string;
       value: string;
       onChangeText: (text: string) => void;
@@ -166,12 +177,15 @@ export function reactNative({
       maxLength?: number;
     }) => (
       <input
+        ref={ref}
         data-testid={testID}
+        aria-label={accessibilityLabel}
         value={value}
         // A phone cuts off the rest without a word, also of what's pasted.
         onChange={(event) =>
           onChangeText(event.target.value.slice(0, maxLength))
         }
+        onFocus={onFocus}
         onBlur={onBlur}
       />
     ),
@@ -197,7 +211,15 @@ export function reactNative({
     },
     Alert: { alert },
     AppState: appState,
-    Keyboard: { dismiss: () => {} },
+    Keyboard: {
+      /** Like the real one, by taking the focus from the field. */
+      dismiss: () => (document.activeElement as HTMLElement | null)?.blur(),
+      addListener: (event: string, listener: () => void) => {
+        const all = keyboardListeners.get(event) ?? new Set();
+        keyboardListeners.set(event, all.add(listener));
+        return { remove: () => void all.delete(listener) };
+      },
+    },
     Platform: platform,
     StyleSheet: { create: (styles: object) => styles },
     useWindowDimensions: window,
