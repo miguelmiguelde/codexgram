@@ -73,8 +73,12 @@ export function StoryViewer({ first, ...props }: Props) {
     [...(data?.stories ?? []), ...(next?.stories ?? [])].map(endOf),
   );
   // Until the server's time is sure, one that may be over is kept, but covered.
-  const isLeft = (one: Story) => endOf(one) > time.earliest;
-  const stories = (data?.stories ?? []).filter(isLeft);
+  const mayBeOn = (one: Story) => endOf(one) > time.earliest;
+  // Once it's sure, one can still be in doubt, if the clock was set back after
+  // it seemed to be over.
+  const isDoubted = (one: Story) =>
+    time.isSure && mayBeOn(one) && endOf(one) <= time.latest;
+  const isLeft = (one: Story) => mayBeOn(one) && !isDoubted(one);
 
   const { drafts, write, lose, ...replies } = useReplyDrafts();
   const written = Object.values(drafts);
@@ -84,7 +88,9 @@ export function StoryViewer({ first, ...props }: Props) {
       : written.filter(
           (draft) =>
             draft.author.id === idOf(person) &&
-            !stories.some(({ id }) => id === draft.story.id),
+            !data?.stories.some(
+              (one) => one.id === draft.story.id && mayBeOn(one),
+            ),
         );
   if (gone.length) lose(gone.map((draft) => draft.story.id));
   // While the member is asked about one, everything stays where it is.
@@ -93,9 +99,21 @@ export function StoryViewer({ first, ...props }: Props) {
     written.map(({ author }) => author.id).filter((id) => id !== idOf(person)),
   );
 
+  // The open one waits for the server, covered, so it can go on from where it
+  // was. Without an answer the others don't wait for it, unless there's a text.
+  const isKept = ({ id }: Story) =>
+    id === at?.id && (!time.isLost || !!drafts[id]?.text.trim());
+  const stories = (data?.stories ?? []).filter(
+    (one) => isLeft(one) || (isDoubted(one) && isKept(one)),
+  );
+
   let story = stories.find(({ id }) => id === at?.id);
   // Which one comes first depends on which are over.
-  const isWaiting = !time.isSure && !at && stories.length > 0;
+  const isWaiting =
+    !at &&
+    (time.isSure
+      ? !stories.length && !time.isLost && !!data?.stories.some(isDoubted)
+      : stories.length > 0);
   if (!story && stories.length && !isWaiting && !isRecovering) {
     // The first time, or the one that was open is gone.
     story = at
@@ -108,6 +126,7 @@ export function StoryViewer({ first, ...props }: Props) {
       setPlace({ ...place, story: { id, createdAt } });
     }
   }
+  const isCovered = !time.isSure || (!!story && isDoubted(story));
   const index = story ? stories.indexOf(story) : -1;
 
   const { reply } = useOutbox();
@@ -195,12 +214,10 @@ export function StoryViewer({ first, ...props }: Props) {
       {story && data ? (
         <View
           testID="story"
-          style={[styles.story, !time.isSure && { opacity: 0 }]}
-          pointerEvents={time.isSure ? "auto" : "none"}
-          accessibilityElementsHidden={!time.isSure}
-          importantForAccessibility={
-            time.isSure ? "auto" : "no-hide-descendants"
-          }
+          style={[styles.story, isCovered && { opacity: 0 }]}
+          pointerEvents={isCovered ? "none" : "auto"}
+          accessibilityElementsHidden={isCovered}
+          importantForAccessibility={isCovered ? "no-hide-descendants" : "auto"}
         >
           <StoryPage
             key={`${story.id} ${place.round}`}
@@ -209,7 +226,7 @@ export function StoryViewer({ first, ...props }: Props) {
             index={index}
             count={stories.length}
             isPaused={isPaused}
-            isCovered={!time.isSure}
+            isCovered={isCovered}
             isRecovering={isRecovering}
             canReply={!!data.canReply}
             draft={drafts[story.id]?.text ?? ""}
@@ -227,7 +244,7 @@ export function StoryViewer({ first, ...props }: Props) {
           />
         </View>
       ) : null}
-      {(!story || !time.isSure) && (
+      {(!story || isCovered) && (
         <Waiting
           isUnavailable={!!isUnavailable || (isRecovering && !story)}
           onClose={close}

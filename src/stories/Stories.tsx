@@ -63,9 +63,10 @@ function useStoriesState() {
   ]);
   // One that may be over is left out while it can't be told: it comes back if
   // it isn't. Except for the moment that asking takes, or the row would blink
-  // whenever the phone has slept.
+  // whenever the phone has slept. Setting the clock back brings none back, only
+  // the server does.
   const isOn = (end = Infinity) =>
-    end === Infinity || (!time.isLost && end > time.best);
+    end === Infinity || ((time.isSure || !time.isLost) && end > time.latest);
   const people = (strip?.people ?? [])
     .filter(({ endsAt }) => isOn(endsAt))
     .map(({ profile, unseen, unseenEndsAt }) => ({
@@ -101,7 +102,7 @@ function useStoriesState() {
     0,
     uploads.reduce(
       (left, { items }) => left - items.length,
-      maxStories - countOwn((end) => end > time.best),
+      maxStories - countOwn((end) => end > time.latest),
     ),
   );
 
